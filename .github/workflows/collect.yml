@@ -14,6 +14,8 @@ jobs:
     if: vars.COLLECT == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    outputs:
+      page: ${{ steps.lock.outputs.page }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -63,3 +65,34 @@ jobs:
           git add monitor.sqlite.gz index.html
           git -c user.name=collector -c user.email=collector@users.noreply.github.com commit -qm "State"
           git push -qf origin state-new:state
+      # The page leaves this job only encrypted. Without the password secret nothing is published.
+      - name: Lock the page
+        id: lock
+        if: always() && hashFiles('state/index.html') != ''
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$DASHBOARD_PASSWORD" ] || exit 0
+          if [ "${#DASHBOARD_PASSWORD}" -lt 16 ]; then echo 'The dashboard password must have at least 16 characters'; exit 1; fi
+          mkdir site
+          cp code/dashboard/lock.html site/index.html
+          gzip -c state/index.html | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt -pass env:DASHBOARD_PASSWORD -out site/page.bin
+          echo page=yes >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v4
+        if: always() && steps.lock.outputs.page == 'yes'
+        with:
+          path: site
+          retention-days: 1
+  publish:
+    needs: collect
+    if: always() && needs.collect.outputs.page == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4

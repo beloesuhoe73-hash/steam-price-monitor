@@ -15,7 +15,7 @@ def payload(db, data, problems, now=None):
                changes=calc.changes(db, data.names),
                listings=[[r['ggsel'], r['appid'], r['game'], '' if base_edition(r['game'], r['edition'] or r['game']) else r['edition']]
                          for r in data.listings],
-               cost=calc.main_costs(db, data.mine))
+               cost=calc.main_costs(db, data.mine, data.names))
     return out
 
 

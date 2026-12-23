@@ -242,7 +242,7 @@ $('reset').onclick=()=>{S=base();save('elcom3',null);settings();draw()};
 $('stamp').textContent='обновлено '+when(D.built);
 $('chips').append(...Object.entries(D.health).map(([n,h])=>{const ok=fresh(n,h);return el('span',{class:'chip','data-tip':`${n}: ${ok?'данные свежие':h.good?'данные устарели':'собрано не всё'}${h.good?', '+ago(h.good):''}`},el('span',{class:ok?'good':'bad'},ok?'✓':'!'),el('b',{},n))}));
 {const old=Object.entries(D.health).filter(([n])=>n.endsWith('(архив)')),day=t=>new Date(t*1000).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}),note=(t,c='')=>$('notes').append(el('div',{class:'note '+c},el('span',{},t)));
- if(old.length)note('Закупка старая: '+old.map(([n,h])=>n.replace(' (архив)','')+' от '+day(h.oldest)).join(', ')+'. По ней нельзя включать товары, сначала подключите ключи поставщиков. Цены старше 7 дней в расчёт не идут.','bad');
+ if(old.length)note('Закупка старая: '+old.map(([n,h])=>n.replace(' (архив)','')+' от '+day(h.oldest)).join(', ')+'. Позиции с пометкой «архив» не включайте, пока не подключён ключ этого поставщика. Цены старше 7 дней в расчёт не идут.','bad');
  if(Date.now()/1000-D.built>8*3600)note('Данные не обновлялись больше 8 часов. Сбор мог остановиться.','bad');
  const p=D.problems.filter(x=>!(old.length&&/закупка/.test(x)));if(p.length)note('Обратите внимание: '+p.join('; '))}
 settings();draw();

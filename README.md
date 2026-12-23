@@ -16,7 +16,7 @@ python -m pytest
 python run.py --data ПАПКА_СО_СПИСКАМИ --state ПАПКА_С_БАЗОЙ
 ```
 
-Секреты для GitHub Actions: `DATA_REPO`, `DATA_DEPLOY_KEY`, `SKYZIRO_KEY`.
+Секреты для GitHub Actions: `DATA_REPO`, `DATA_DEPLOY_KEY`, `SKYZIRO_KEY`, `DASHBOARD_PASSWORD` (не короче 16 знаков, без него страница не публикуется).
 
 Новый поставщик: одна функция в `collectors/suppliers.py` и строка в `SUPPLIERS`.
 

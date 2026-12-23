@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 from datetime import date
 
-from .text import REGIONS
+from .text import REGIONS, base_edition
 
 # GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro, and 0.1% for a payout in crypto
 # (the owner's figure). The others are estimates to confirm.
@@ -57,12 +57,12 @@ def collect(db, names, mine=(), top=None, now=None):
         if site == 'GGsel' and sales and lot not in seen_lot:
             seen_lot.add(lot)
             per_day[app] += recent.get(lot, _average(sales, listed, now))
-    cost = supplier_prices(db, now)
+    cost, chosen = supplier_prices(db, names, now)
     steam = {(a, c): (i, f, d, cur) for a, c, i, f, d, cur in
              db.execute('SELECT app, cc, initial, final, discount, currency FROM steam')}
-    usual = {(s, a, r): u for s, a, r, u in db.execute(
-        """SELECT l.supplier, l.app, l.region, MAX(l.usd) FROM cost_log l JOIN cost c USING(supplier, app, sub)
-           WHERE c.main=1 AND l.ts>? GROUP BY 1, 2, 3""", (now - 60 * 86400,))}
+    usual = {(s, a, r): u for s, a, sub, r, u in db.execute(
+        'SELECT supplier, app, sub, region, MAX(usd) FROM cost_log WHERE ts>? GROUP BY 1, 2, 3, 4',
+        (now - 60 * 86400,)) if chosen.get((s, a)) == sub}
 
     rows = []
     for (app, region), sites in offers.items():
@@ -122,14 +122,23 @@ def sources(db, now=None):
     return out
 
 
-def supplier_prices(db, now=None):
-    """{app: [(supplier, edition is confirmed, {region: usd})]}"""
-    out = defaultdict(list)
-    for supplier, app, edition, prices in db.execute(
-            'SELECT supplier, app, edition, prices FROM cost WHERE main=1 AND seen>?',
+def supplier_prices(db, names, now=None):
+    """({app: [(supplier, edition is confirmed, {region: usd})]}, {(supplier, app): edition id}).
+
+    The edition is chosen by its name: the one a supplier marks as main can be a cut or a deluxe one."""
+    editions = defaultdict(list)
+    for supplier, app, sub, edition, main, prices in db.execute(
+            'SELECT supplier, app, sub, edition, main, prices FROM cost WHERE seen>?',
             ((now or time.time()) - COST_DAYS * 86400,)):
-        out[app].append((supplier, bool(edition), json.loads(prices)))
-    return out
+        plain = bool(edition and app in names and base_edition(names[app], edition))
+        if plain or main:
+            editions[supplier, app].append((plain, main, sub, json.loads(prices)))
+    out, chosen = defaultdict(list), {}
+    for (supplier, app), found in editions.items():
+        plain, _, sub, prices = max(found, key=lambda e: (e[0], bool(e[3]), e[1]))
+        chosen[supplier, app] = sub
+        out[app].append((supplier, plain, prices))
+    return out, chosen
 
 
 def cost_for(suppliers, region):
@@ -145,10 +154,10 @@ def cost_for(suppliers, region):
     return [x for x in found if x[3]] or found
 
 
-def main_costs(db, apps, now=None):
+def main_costs(db, apps, names, now=None):
     """Cheapest supplier for own games, also for those nobody else sells."""
     return {app: {r: best[0] for r in REGIONS if (best := cost_for(suppliers, r))}
-            for app, suppliers in supplier_prices(db, now).items() if app in apps}
+            for app, suppliers in supplier_prices(db, names, now)[0].items() if app in apps}
 
 
 def changes(db, names, limit=300):

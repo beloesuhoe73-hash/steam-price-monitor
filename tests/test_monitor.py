@@ -87,6 +87,18 @@ def test_worldwide_price_far_below_the_local_one_is_checked(db):
     assert rows(db)['1', 'GGsel', 'UA']['trust'] == 'check'
 
 
+def test_plain_edition_wins_over_the_one_marked_as_main(db):
+    """A supplier marks a cut or a deluxe edition as main."""
+    store.save_cost(db, 'SkyZiro', [('1', 'a', 'Example Game Part One', True, {'RU': 1}),
+                                    ('1', 'b', 'Example Game', False, {'RU': 10}),
+                                    ('2', 'c', 'Other Deluxe Edition', True, {'RU': 10})], NOW)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    sell(db, 'GGsel', [1300, 1310, 1350], app='2')
+    got = rows(db)
+    assert got['1', 'GGsel', 'RU']['usd'] == 10 and got['1', 'GGsel', 'RU']['trust'] == 'good'
+    assert got['2', 'GGsel', 'RU']['trust'] == 'check'
+
+
 def test_closed_country_and_unknown_edition(db):
     store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 9, 'RU': None}), ('2', 'g', '', True, {'WW': 1})], NOW)
     for app, region in (('1', 'RU'), ('1', 'KZ'), ('2', 'RU')):
@@ -95,7 +107,7 @@ def test_closed_country_and_unknown_edition(db):
     assert ('1', 'GGsel', 'RU') not in got and got['1', 'GGsel', 'KZ']['trust'] == 'good'
     assert got['2', 'GGsel', 'RU']['trust'] == 'check'
     # A confirmed price wins over a cheaper unknown one.
-    cost(db, app='2', RU=10)
+    store.save_cost(db, 'SkyZiro', [('2', 'main', 'Other', True, {'RU': 10})], NOW)
     assert rows(db)['2', 'GGsel', 'RU']['supplier'] == 'SkyZiro'
 
 
@@ -201,6 +213,7 @@ def test_page_profit_and_safety(db, tmp_path):
     sell(db, 'GGsel', [1300, 1310, 1350])
     d = data()
     d.names = {'1': '</script><img src=x onerror=window.hacked=1>'}
+    db.execute('UPDATE cost SET edition=?', (d.names['1'],))
     build.write(db, d, tmp_path / 'index.html')
     with api.sync_playwright() as pw:
         browser = pw.chromium.launch(channel='chrome')

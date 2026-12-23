@@ -209,14 +209,18 @@ def test_page_profit_and_safety(db, tmp_path):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto((tmp_path / 'index.html').as_uri())
         got = page.evaluate('calc(D.rows[0])')
-        # 1299 * (1 - 7.7%) - tax 6% - reserve 2% - 10 * 80 * 1.02
-        assert got['net'] == pytest.approx(1299 * (1 - .077 - .08) - 816)
-        assert got['floor'] == pytest.approx(max((816 + 20) / .843, 816 / .743)) and got['pass']
+        # 1299 * (1 - 7.7%) * (1 - 0.1%) - reserve 2% - 10 * 80 * 1.02
+        assert got['net'] == pytest.approx(1299 * (.923 * .999 - .02) - 816)
+        assert got['floor'] == pytest.approx(max((816 + 20) / .902077, 816 / .802077)) and got['pass']
         page.locator('#settings summary').click()
         page.get_by_label('Налог, % от цены').fill('40')
         assert not page.evaluate('calc(D.rows[0]).pass')
         for name in ('Проверить', 'Мои товары', 'Изменения цен', 'Состояние сбора'):
             page.get_by_role('tab', name=name).click()
+        page.get_by_role('button', name='Вернуть исходные').click()
+        page.get_by_role('tab', name='Что продавать').click()
+        page.get_by_role('button', name='Таблица').click()
+        assert page.locator('tbody tr').count() == 1
         assert not errors and page.evaluate('window.hacked') is None
         browser.close()
 

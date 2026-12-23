@@ -8,13 +8,14 @@ from datetime import date
 
 from .text import REGIONS
 
-# GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro. The others are estimates to confirm.
+# GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro, and 0.1% for a payout in crypto
+# (the owner's figure). The others are estimates to confirm.
 FEES = {
-    'GGsel': {'market': 7.7, 'payout': 0.0, 'markup': False},
+    'GGsel': {'market': 7.7, 'payout': 0.1, 'markup': False},
     'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False},
     'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True},      # the buyer pays the fee on top
 }
-COSTS = {'spread': 2.0, 'tax': 6.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
+COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
 FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 96}     # hours
 
 COST_DAYS = 7      # an older supplier price is not used at all

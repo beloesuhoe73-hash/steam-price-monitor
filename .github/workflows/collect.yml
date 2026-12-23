@@ -10,6 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
+    # Switched on with the repository variable COLLECT = on, after the secrets are added.
+    if: vars.COLLECT == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:

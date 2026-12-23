@@ -1,0 +1,7 @@
+__pycache__/
+*.sqlite*
+*.csv
+*.json
+state/
+data/
+index.html

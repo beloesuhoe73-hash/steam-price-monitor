@@ -1,0 +1,335 @@
+"""Collect prices once and rebuild the dashboard.
+
+    python run.py --data ../elcom-data/data --state state
+
+The log of a public repository is visible to everyone, so it only ever shows counts.
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from collectors import funpay, ggsel, playerok, reference
+from collectors.suppliers import SUPPLIERS
+from collectors.web import Blocked, Failed
+from core import calc, store
+from core.text import Games
+from dashboard import build
+
+MSK = timezone(timedelta(hours=3))
+ARCHIVE = ' (архив)'
+REFUSED = 'сайт ограничил доступ, пауза на час'
+
+
+class Data:
+    """Private inputs: catalogue, lot links, own listings. Never committed to this repository."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.names = {r['appid']: r['name'].removeprefix("'") for r in self.rows('games.csv')}
+        self.ggsel, self.sections = json.loads((self.root / 'targets.json').read_text('utf8'))
+        self.playerok = {}
+        for r in self.rows('playerok.csv'):
+            self.playerok.setdefault(r['appid'], []).append(r['url'])
+        pairs = (x.split('=') for x in (self.root / 'top-steam.txt').read_text().split())
+        self.top = {app: int(place) for place, app in pairs}
+        self.listings = self.rows('mine.csv')
+        self.mine = {r['appid'] for r in self.listings}
+        self.archive = self.rows('cost-archive.csv')
+        self.hot = (set(self.top) | self.mine) & set(self.names)
+
+    def rows(self, name):
+        if name in ('mine.csv', 'cost-archive.csv') and not (self.root / name).exists():
+            return []
+        with (self.root / name).open(encoding='utf-8-sig', newline='') as f:
+            return list(csv.DictReader(f, delimiter=';'))
+
+
+def paused(db, source):
+    return store.get(db, 'pause:' + source, 0) > time.time()
+
+
+def pause(db, source, hours=1):
+    store.put(db, 'pause:' + source, time.time() + hours * 3600)
+
+
+def seed(db, data):
+    with db:
+        db.executemany('INSERT OR IGNORE INTO targets(site,key,app) VALUES(?,?,?)',
+                       [('GGsel', k, a) for k, a in data.ggsel.items() if a in data.names] +
+                       [('FunPay', k, a) for k, a in data.sections.items() if a in data.names] +
+                       [('Playerok', a, a) for a in data.names])
+    # Until the key of a supplier is installed its old prices are shown, clearly marked as an archive.
+    have = {s.removesuffix(ARCHIVE) for s, in db.execute('SELECT DISTINCT supplier FROM cost')}
+    games = {}
+    for r in data.archive:
+        if r['supplier'] not in have:
+            games.setdefault((r['supplier'], r['date']), {}).setdefault(
+                (r['appid'], r['edition']), {})[r['region']] = float(r['usd']) if r['usd'] else None
+    for (supplier, day), prices in games.items():
+        store.save_cost(db, supplier + ARCHIVE, [(app, 'archive', edition, True, p) for (app, edition), p in prices.items()],
+                        datetime.fromisoformat(day).replace(tzinfo=MSK).timestamp())
+
+
+def run_reference(db, data, args):
+    if time.time() - store.get(db, 'rates:at', 0) > 6 * 3600:
+        store.put(db, 'rates', reference.rates())
+        store.put(db, 'rates:at', time.time())
+    apps = [a for a, in db.execute('SELECT DISTINCT app FROM offers')]
+    todo = {}
+    for cc in reference.COUNTRIES:
+        fresh = {a for a, in db.execute('SELECT app FROM steam WHERE cc=? AND seen>?', (cc, time.time() - 20 * 3600))}
+        todo[cc] = [a for a in apps if a not in fresh][:800]
+    done = 0
+    with ThreadPoolExecutor(3) as pool:
+        for cc, found in zip(todo, pool.map(reference.steam_prices, todo.values(), todo)):
+            with db:
+                db.executemany('REPLACE INTO steam VALUES(?,?,?,?,?,?,?)', [
+                    (a, cc, *(v or (None, None, None, None)), time.time()) for a, v in found.items()])
+            done += len(found)
+    return done, done, 0
+
+
+def run_supplier(name):
+    read, variable = SUPPLIERS[name]
+
+    def job(db, data, args):
+        key = os.environ.get(variable)
+        if not key:
+            return None
+        # A full pass once a day also catches changes the incremental feed could miss.
+        since = store.get(db, f'{name}:since')
+        full = not since or time.time() - store.get(db, f'{name}:full', 0) > 22 * 3600
+        started, count, stamp = time.time(), 0, None
+        for rows, server_time, removed in read(key, None if full else since):
+            stamp = stamp or server_time
+            store.save_cost(db, name, rows)
+            count += len(rows)
+            with db:
+                db.executemany('DELETE FROM cost WHERE supplier=? AND app=?', [(name, a) for a in removed])
+        if full:
+            known = db.execute('SELECT count(*) FROM cost WHERE supplier=?', (name,)).fetchone()[0]
+            if count < known * .7:
+                raise Failed('catalogue is much smaller than before')
+            with db:
+                db.execute('DELETE FROM cost WHERE supplier=? AND seen<?', (name, started - 3 * 86400))
+            store.put(db, f'{name}:full', started)
+        else:
+            # Unchanged prices are confirmed by the feed as well.
+            with db:
+                db.execute('UPDATE cost SET seen=? WHERE supplier=?', (started, name))
+        if stamp:
+            store.put(db, f'{name}:since', stamp)
+        if full:
+            with db:
+                db.execute('DELETE FROM cost WHERE supplier=?', (name + ARCHIVE,))
+                db.execute('DELETE FROM cost_log WHERE supplier=?', (name + ARCHIVE,))
+        return count, count, 0
+    return job
+
+
+def run_ggsel(db, data, args):
+    todo = store.due(db, 'GGsel', data.hot, args.ggsel, (1.9, 12, 72))
+    checked = priced = failed = streak = 0
+    stop = time.monotonic() + args.minutes * 60
+
+    def one(target):
+        if time.monotonic() > stop:
+            return target, None
+        time.sleep(.5)
+        try:
+            return target, ggsel.fetch(target[0])
+        except (Blocked, Failed) as e:
+            return target, e
+    with ThreadPoolExecutor(3) as pool:
+        for i in range(0, len(todo), 60):
+            for (key, app), got in pool.map(one, todo[i:i + 60]):
+                if got is None:
+                    continue
+                if isinstance(got, Blocked):
+                    return checked, priced, failed, REFUSED
+                checked += 1
+                try:
+                    if isinstance(got, Failed):
+                        raise got
+                    rows, state = ggsel.parse(got, key, app, data.names[app]), 'priced'
+                except ggsel.Reject as e:
+                    rows, state = [], str(e)
+                except (Failed, ValueError, KeyError, TypeError, AttributeError) as e:
+                    failed, streak = failed + 1, streak + 1
+                    store.finish_target(db, 'GGsel', key, app, 'error: ' + type(e).__name__, False)
+                    continue
+                streak = 0
+                priced += bool(rows)
+                store.replace_offers(db, 'GGsel', 'lot=?', (key,), rows)
+                store.finish_target(db, 'GGsel', key, app, state, True)
+            if streak > 25:
+                raise Failed('many errors in a row')
+    return checked, priced, failed
+
+
+def run_funpay(db, data, args):
+    games = Games(data.names)
+    todo = [(k, a) for k, a in store.due(db, 'FunPay', data.hot, args.funpay, (6, 18, 48))]
+    main = store.get(db, 'FunPay:main', 0) < time.time() - 1.5 * 3600
+    checked = priced = failed = 0
+    for section, app in ([(funpay.MAIN, None)] if main else []) + todo:
+        try:
+            rows = funpay.load(section)
+            found = funpay.offers(section, rows, games, app)
+            if section == funpay.MAIN:
+                before = store.get(db, 'FunPay:main:size', 0)
+                if len(rows) < before * .6:
+                    raise Failed('page is much shorter than before')
+                store.put(db, 'FunPay:main', time.time())
+                store.put(db, 'FunPay:main:size', len(rows))
+        except Blocked:
+            return checked, priced, failed, REFUSED
+        except Failed as e:
+            checked += 1
+            failed += 1
+            if section != funpay.MAIN:
+                store.finish_target(db, 'FunPay', section, app, 'error: ' + str(e), False)
+            continue
+        checked += 1
+        # The section is a part of the lot key: one lot may be shown in two sections.
+        for r in found:
+            r['lot'] = section + ':' + r['lot']
+        store.replace_offers(db, 'FunPay', "lot LIKE ?", (section + ':%',), found)
+        if section != funpay.MAIN:
+            store.finish_target(db, 'FunPay', section, app, 'priced' if found else 'nothing suitable', True)
+        priced += bool(found)
+        time.sleep(args.funpay_pause)
+    return checked, priced, failed
+
+
+def run_playerok(db, data, args):
+    if not args.playerok:
+        return None
+    from playwright.sync_api import sync_playwright
+    todo = store.due(db, 'Playerok', data.hot, args.playerok, (48, 60, 14 * 24))
+    checked = priced = failed = streak = 0
+    stop = time.monotonic() + args.minutes * 60
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page(locale='ru-RU')
+        try:
+            for _, app in todo:
+                if time.monotonic() > stop:
+                    break
+                known = data.playerok.get(app, []) + [u for u, in db.execute(
+                    "SELECT DISTINCT url FROM offers WHERE site='Playerok' AND app=?", (app,))]
+                try:
+                    rows = playerok.check(page, app, data.names[app], known)
+                except Blocked:
+                    return checked, priced, failed, REFUSED
+                except Failed:
+                    checked += 1
+                    failed, streak = failed + 1, streak + 1
+                    store.finish_target(db, 'Playerok', app, app, 'error', False)
+                    if streak >= 5:
+                        raise Failed('many errors in a row') from None
+                    continue
+                streak = 0
+                checked += 1
+                priced += bool(rows)
+                store.replace_offers(db, 'Playerok', 'app=?', (app,), rows)
+                store.finish_target(db, 'Playerok', app, app, 'priced' if rows else 'nothing suitable', True)
+        finally:
+            browser.close()
+    return checked, priced, failed
+
+
+def health(db):
+    """(notes for the page, True when the run must turn red: a source is silent or lost half of its prices)."""
+    out = []
+    for site, hours in (('GGsel', 24), ('FunPay', 24), ('Playerok', 48)):
+        now = db.execute('SELECT count(DISTINCT app) FROM offers WHERE site=? AND seen>?',
+                         (site, time.time() - calc.FRESH[site] * 3600)).fetchone()[0]
+        best = store.get(db, f'best:{site}', 0)
+        # The mark fades by 2% a day so that a real decline does not stay red forever.
+        last = store.get(db, f'best:{site}:at', time.time())
+        best *= .98 ** ((time.time() - last) / 86400)
+        if best > 50 and now < best * .5:
+            out.append(f'{site}: цен стало вдвое меньше')
+        store.put(db, f'best:{site}', max(now, best))
+        store.put(db, f'best:{site}:at', time.time())
+        last_ok = db.execute('SELECT max(ts) FROM runs WHERE source=? AND priced>0', (site,)).fetchone()[0]
+        if last_ok and time.time() - last_ok > hours * 3600:
+            out.append(f'{site}: нет новых цен больше {hours} ч.')
+    red = bool(out)
+    # GitHub switches the schedule of a public repository off after 60 days without commits.
+    code = float(os.environ.get('CODE_DATE') or time.time())
+    if time.time() - code > 45 * 86400:
+        out.append('код сборщика не менялся больше 45 дней: через 60 дней GitHub отключит расписание')
+    for name, (_, variable) in SUPPLIERS.items():
+        seen = db.execute('SELECT max(seen) FROM cost WHERE supplier=?', (name,)).fetchone()[0]
+        if not seen:
+            out.append(f'{name}: закупка ещё не загружена')
+        elif time.time() - seen > 12 * 3600:
+            out.append(f'{name}: закупка не обновлялась больше 12 ч.')
+            red = True
+    return out, red
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--data', required=True)
+    ap.add_argument('--state', default='state')
+    ap.add_argument('--only', default='', help='comma separated sources')
+    ap.add_argument('--ggsel', type=int, default=900)
+    ap.add_argument('--funpay', type=int, default=60)
+    ap.add_argument('--funpay-pause', type=float, default=6, help='seconds between pages: the site asks to go slowly')
+    ap.add_argument('--playerok', type=int, default=60)
+    ap.add_argument('--minutes', type=float, default=12, help='time limit of one source')
+    args = ap.parse_args()
+    data = Data(args.data)
+    state = Path(args.state)
+    state.mkdir(parents=True, exist_ok=True)
+    db = store.connect(state / 'monitor.sqlite')
+    seed(db, data)
+    jobs = {**{n: run_supplier(n) for n in SUPPLIERS}, 'GGsel': run_ggsel, 'FunPay': run_funpay,
+            'Playerok': run_playerok, 'reference': run_reference}
+    only = set(filter(None, args.only.split(',')))
+    broken = []
+    for name, job in jobs.items():
+        if only and name not in only:
+            continue
+        if paused(db, name):
+            print(name, 'paused')
+            continue
+        began = time.monotonic()
+        try:
+            result = job(db, data, args)
+        except Blocked:
+            result = 0, 0, 0, REFUSED
+        except Exception as e:      # one source must not stop the others
+            broken.append(name)
+            note = str(e) if isinstance(e, Failed) else type(e).__name__
+            store.log_run(db, name, 0, 0, 1, note)
+            print(name, 'failed:', note)
+            continue
+        if result is None:
+            print(name, 'skipped')
+            continue
+        store.log_run(db, name, *result)
+        if len(result) > 3:
+            pause(db, name)
+        print(name, 'checked %d, with prices %d, errors %d' % result[:3], f'{time.monotonic() - began:.0f}s',
+              'refused by the site, pause for an hour' if len(result) > 3 else '', flush=True)
+    store.snapshot(db, datetime.now(MSK).strftime('%Y-%m-%d'), time.time() - 24 * 3600)
+    problems, red = health(db)
+    build.write(db, data, state / 'index.html', problems)
+    db.execute('PRAGMA optimize')
+    db.close()
+    if broken or red:
+        sys.exit('Attention: ' + (', '.join(broken) or 'see the collection screen of the dashboard'))
+
+
+if __name__ == '__main__':
+    main()

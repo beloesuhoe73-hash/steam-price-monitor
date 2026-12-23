@@ -1,0 +1,230 @@
+import json
+import re
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import run
+from collectors.suppliers import skyziro
+from collectors.web import Blocked, Failed
+from core import calc, store
+from dashboard import build
+
+NOW = time.time()
+
+
+@pytest.fixture
+def db(tmp_path):
+    base = store.connect(tmp_path / 'm.sqlite')
+    store.put(base, 'rates', {'RUB': 1, 'USD': 80, 'KZT': .16})
+    return base
+
+
+def data(**names):
+    return SimpleNamespace(names=names or {'1': 'Example Game', '2': 'Other'}, mine={'1'}, top={'1': 5}, hot={'1'}, listings=[
+        {'ggsel': '10', 'appid': '1', 'game': 'Example Game', 'edition': ''}], ggsel={}, sections={}, archive=[], playerok={})
+
+
+def sell(db, site, prices, app='1', region='RU', now=NOW, **more):
+    store.replace_offers(db, site, 'app=? AND region=?', (app, region), [
+        dict(lot=f'{site}{app}{region}{i}', app=app, region=region, price=p * 100, seller=f's{i}', url='https://x.test/1',
+             title='t', **more) for i, p in enumerate(prices)], now)
+
+
+def cost(db, app='1', now=NOW, **usd):
+    store.save_cost(db, 'SkyZiro', [(app, 'main', 'Example Game', True, usd)], now)
+
+
+def rows(db):
+    return {(r['app'], r['site'], r['region']): r for r in calc.collect(db, data().names, {'1'}, {'1': 5})['rows']}
+
+
+def test_lonely_high_price_is_not_an_opportunity(db):
+    """One site sells the same gift many times cheaper."""
+    cost(db, RU=2)
+    sell(db, 'FunPay', [2000, 2100, 2200])
+    sell(db, 'GGsel', [100])
+    assert rows(db)['1', 'FunPay', 'RU']['trust'] == 'check'
+
+
+def test_inflated_lot_without_comparison_is_checked(db):
+    """One or two sellers far above the supplier price."""
+    cost(db, RU=10)
+    sell(db, 'FunPay', [4500, 4600])
+    assert rows(db)['1', 'FunPay', 'RU']['trust'] == 'check'
+
+
+def test_three_sellers_are_a_market(db):
+    cost(db, RU=10)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    r = rows(db)['1', 'GGsel', 'RU']
+    assert (r['trust'], r['price'], r['next'], r['sellers']) == ('good', 1300, 1310, 3)
+
+
+def test_old_offers_and_missing_costs_are_left_out(db):
+    cost(db, RU=10)
+    sell(db, 'GGsel', [1300], now=NOW - 40 * 3600)
+    sell(db, 'GGsel', [500], app='2')
+    assert rows(db) == {}
+
+
+def test_cheapest_supplier_and_worldwide_price(db):
+    cost(db, RU=10, KZ=8)
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 9})], NOW)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    sell(db, 'GGsel', [1300, 1310, 1350], region='KZ')
+    ru, kz = rows(db)['1', 'GGsel', 'RU'], rows(db)['1', 'GGsel', 'KZ']
+    assert (ru['supplier'], ru['world'], ru['second']) == ('G-Engine', True, ['SkyZiro', 10])
+    assert (kz['supplier'], kz['world'], kz['second']) == ('SkyZiro', False, ['G-Engine', 9])
+
+
+def test_worldwide_price_far_below_the_local_one_is_checked(db):
+    """The worldwide gift may not reach a country with much higher prices."""
+    cost(db, UA=30)
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 10})], NOW)
+    sell(db, 'GGsel', [3000, 3100, 3200], region='UA')
+    assert rows(db)['1', 'GGsel', 'UA']['trust'] == 'check'
+
+
+def test_closed_country_and_unknown_edition(db):
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 9, 'RU': None}), ('2', 'g', '', True, {'WW': 1})], NOW)
+    for app, region in (('1', 'RU'), ('1', 'KZ'), ('2', 'RU')):
+        sell(db, 'GGsel', [1300, 1310, 1350], app=app, region=region)
+    got = rows(db)
+    assert ('1', 'GGsel', 'RU') not in got and got['1', 'GGsel', 'KZ']['trust'] == 'good'
+    assert got['2', 'GGsel', 'RU']['trust'] == 'check'
+    # A confirmed price wins over a cheaper unknown one.
+    cost(db, app='2', RU=10)
+    assert rows(db)['2', 'GGsel', 'RU']['supplier'] == 'SkyZiro'
+
+
+def test_supplier_price_older_than_a_week_is_ignored(db):
+    cost(db, RU=1, now=NOW - 8 * 86400)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    assert rows(db) == {}
+
+
+def test_sale_is_seen_from_supplier_history(db):
+    cost(db, RU=20, now=NOW - 86400)
+    cost(db, RU=8)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    assert rows(db)['1', 'GGsel', 'RU']['sale'] == 60
+
+
+def test_demand_uses_listing_age(db):
+    cost(db, RU=10)
+    day = time.strftime('%Y-%m-%d', time.gmtime(NOW - 10 * 86400))
+    sell(db, 'GGsel', [1300], sales=50, listed=day)
+    assert calc.collect(db, data().names)['games']['1']['day'] == pytest.approx(5, rel=.15)
+
+
+def test_queue_order(db):
+    with db:
+        db.executemany('INSERT INTO targets(site,key,app,tried) VALUES(?,?,?,?)', [
+            ('GGsel', 'hot', '1', NOW - 3 * 3600), ('GGsel', 'fresh', '1', NOW - 60),
+            ('GGsel', 'empty', '2', NOW - 40 * 3600), ('GGsel', 'never', '3', 0)])
+    assert [k for k, _ in store.due(db, 'GGsel', {'1'}, 10, (2, 12, 72))] == ['hot', 'never']
+    with db:
+        db.executemany('INSERT INTO targets(site,key,app) VALUES(?,?,?)', [('GGsel', f'hot{i}', '1') for i in range(9)])
+    assert 'never' in [k for k, _ in store.due(db, 'GGsel', {'1'}, 6, (2, 12, 72))]
+
+
+def args(**more):
+    return SimpleNamespace(**{'ggsel': 10, 'funpay': 10, 'funpay_pause': 0, 'playerok': 0, 'minutes': 1, **more})
+
+
+def test_refusal_keeps_what_was_collected(db, monkeypatch):
+    d = data()
+    d.ggsel = {'5': '1', '6': '1'}
+    run.seed(db, d)
+    sell(db, 'GGsel', [700])
+    monkeypatch.setattr(run.time, 'sleep', lambda s: None)
+
+    def refuse(key):
+        raise Blocked
+    monkeypatch.setattr(run.ggsel, 'fetch', refuse)
+    assert run.run_ggsel(db, d, args())[3] == run.REFUSED
+    assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 1
+
+
+def test_error_keeps_the_price_but_unsuitable_card_removes_it(db, monkeypatch):
+    d = data()
+    d.ggsel = {'5': '1'}
+    monkeypatch.setattr(run.time, 'sleep', lambda s: None)
+
+    def fail(key):
+        raise Failed('x')
+    for fetch, left in ((fail, 1), (lambda key: {'retval': 0, 'product': {'id': 5, 'is_available': 0}}, 0)):
+        with db:
+            db.execute('DELETE FROM targets')
+        run.seed(db, d)
+        store.replace_offers(db, 'GGsel', 'lot=?', ('5',), [dict(lot='5', app='1', region='RU', price=1, seller='s', url='', title='')])
+        monkeypatch.setattr(run.ggsel, 'fetch', fetch)
+        run.run_ggsel(db, d, args())
+        assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == left
+
+
+def test_supplier_pages(monkeypatch):
+    def reply(url, **kw):
+        assert kw['headers'] == {'Authorization': 'Bearer secret'} and 'secret' not in url
+        page = int(re.search(r'page=(\d+)', url)[1])
+        items = [{'app_id': page, 'editions': None if page == 2 else [
+            {'sub_id': 5, 'name': 'Game', 'is_primary': True, 'regions': [
+                {'region': 'RU', 'available': True, 'price': 2.5}, {'region': 'KZ', 'available': False, 'price': 1}]}]}]
+        return {'status': 'SUCCESS', 'data': {'items': items, 'totalPages': 2, 'server_time': 'now', 'removed_app_ids': [9]}}
+    monkeypatch.setattr('collectors.suppliers.fetch_json', reply)
+    monkeypatch.setattr('collectors.suppliers.time.sleep', lambda s: None)
+    pages = list(skyziro('secret'))
+    assert pages[0] == ([('1', '5', 'Game', True, {'RU': 2.5})], 'now', ['9']) and pages[1][0] == []
+
+
+def test_supplier_replaces_the_archive(db, monkeypatch):
+    store.save_cost(db, 'SkyZiro' + run.ARCHIVE, [('1', 'archive', 'Game', True, {'RU': 1})])
+    store.save_cost(db, 'G-Engine' + run.ARCHIVE, [('1', 'archive', 'Game', True, {'WW': 1})])
+    monkeypatch.setitem(run.SUPPLIERS, 'SkyZiro', (lambda key, since: [([('1', '5', 'Game', True, {'RU': 2.5})], 'now', [])], 'KEY'))
+    monkeypatch.setenv('KEY', 'x')
+    run.run_supplier('SkyZiro')(db, None, None)
+    assert db.execute('SELECT supplier FROM cost ORDER BY 1').fetchall() == [('G-Engine' + run.ARCHIVE,), ('SkyZiro',)]
+
+
+def test_health_reports_a_sharp_drop(db):
+    store.put(db, 'best:GGsel', 500)
+    store.put(db, 'best:GGsel:at', time.time())
+    assert any('GGsel' in p for p in run.health(db)[0]) and run.health(db)[1]
+
+
+def test_page_profit_and_safety(db, tmp_path):
+    """The page is opened in a browser: numbers, fees and hostile titles."""
+    api = pytest.importorskip('playwright.sync_api')
+    cost(db, RU=10)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    d = data()
+    d.names = {'1': '</script><img src=x onerror=window.hacked=1>'}
+    build.write(db, d, tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        got = page.evaluate('calc(D.rows[0])')
+        # 1299 * (1 - 7.7%) - tax 6% - reserve 2% - 10 * 80 * 1.02
+        assert got['net'] == pytest.approx(1299 * (1 - .077 - .08) - 816)
+        assert got['floor'] == pytest.approx(max((816 + 20) / .843, 816 / .743)) and got['pass']
+        page.locator('#settings summary').click()
+        page.get_by_label('Налог, % от цены').fill('40')
+        assert not page.evaluate('calc(D.rows[0]).pass')
+        for name in ('Проверить', 'Мои товары', 'Изменения цен', 'Состояние сбора'):
+            page.get_by_role('tab', name=name).click()
+        assert not errors and page.evaluate('window.hacked') is None
+        browser.close()
+
+
+def test_changes_between_days(db):
+    sell(db, 'GGsel', [100])
+    store.snapshot(db, '2026-12-01', 0)
+    sell(db, 'GGsel', [80])
+    store.snapshot(db, '2026-12-02', 0)
+    assert calc.changes(db, {'1': 'Game'}) == [['GGsel', 'Game', 'RU', 100, 80]]
+    assert json.dumps(calc.sources(db))

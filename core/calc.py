@@ -1,0 +1,180 @@
+"""Data for the dashboard and how far a competitor price can be trusted.
+
+Profit itself is calculated in dashboard/template.html, so that fees can be changed on the page."""
+import json
+import time
+from collections import defaultdict
+from datetime import date
+
+from .text import REGIONS
+
+# GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro. The others are estimates to confirm.
+FEES = {
+    'GGsel': {'market': 7.7, 'payout': 0.0, 'markup': False},
+    'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False},
+    'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True},      # the buyer pays the fee on top
+}
+COSTS = {'spread': 2.0, 'tax': 6.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
+FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 96}     # hours
+
+COST_DAYS = 7      # an older supplier price is not used at all
+WORLD = 'WW'       # one price for every country, the country itself is not confirmed
+
+
+def trust(site_min, sellers, other_min, buy, steam):
+    """('good' | 'fair' | 'check', reason). A lone high price is not a market."""
+    if other_min and site_min > other_min * 1.3:
+        return 'check', 'на другой площадке заметно дешевле'
+    if steam and sellers < 3 and site_min > steam * 1.05:
+        return 'check', 'дороже, чем в самом Steam'
+    if site_min < buy * .5:
+        return 'check', 'подозрительно дёшево'
+    if sellers < 3 and site_min > buy * 1.8:
+        return 'check', 'цена намного выше закупки, а продавцов мало'
+    if sellers >= 3:
+        return 'good', f'продавцов: {sellers}'
+    if sellers == 2 or other_min:
+        return 'fair', 'мало продавцов'
+    return 'check', 'один продавец, сравнить не с чем'
+
+
+def collect(db, names, mine=(), top=None, now=None):
+    """Everything the dashboard needs, before fees are applied."""
+    now = now or time.time()
+    top = top or {}
+    rates = json.loads((db.execute("SELECT value FROM meta WHERE key='rates'").fetchone() or ['{}'])[0])
+    usd = rates.get('USD')
+    offers = defaultdict(lambda: defaultdict(list))
+    per_day = defaultdict(float)
+    seen_lot = set()
+    recent = _recent_sales(db)
+    for site, lot, app, region, price, seller, url, sales, listed, seen in db.execute(
+            'SELECT site, lot, app, region, price, seller, url, sales, listed, seen FROM offers'):
+        if now - seen > FRESH[site] * 3600:
+            continue
+        offers[app, region][site].append((price / 100, seller, url, seen))
+        if site == 'GGsel' and sales and lot not in seen_lot:
+            seen_lot.add(lot)
+            per_day[app] += recent.get(lot, _average(sales, listed, now))
+    cost = supplier_prices(db, now)
+    steam = {(a, c): (i, f, d, cur) for a, c, i, f, d, cur in
+             db.execute('SELECT app, cc, initial, final, discount, currency FROM steam')}
+    usual = {(s, a, r): u for s, a, r, u in db.execute(
+        """SELECT l.supplier, l.app, l.region, MAX(l.usd) FROM cost_log l JOIN cost c USING(supplier, app, sub)
+           WHERE c.main=1 AND l.ts>? GROUP BY 1, 2, 3""", (now - 60 * 86400,))}
+
+    rows = []
+    for (app, region), sites in offers.items():
+        prices = cost_for(cost.get(app, []), region)
+        if not prices or not usd or app not in names:
+            continue
+        price_usd, supplier, world, sure = prices[0]
+        s = steam.get((app, region))
+        discount = s[2] if s and s[2] else 0
+        if not discount:
+            normal = usual.get((supplier, app, WORLD if world else region), price_usd)
+            discount = round(100 * (1 - price_usd / normal)) if price_usd < normal * .8 else 0
+        steam_rub = s[1] / 100 * rates[s[3]] if s and s[1] and s[3] in rates else None
+        best = {}
+        for site, lots in sites.items():
+            lots.sort()
+            sellers = {}
+            for value, seller, url, seen in lots:
+                sellers.setdefault(seller.casefold(), value)
+            best[site] = (lots[0], sorted(sellers.values()))
+        for site, (first, ladder) in best.items():
+            others = [b[0][0] for k, b in best.items() if k != site]
+            level, why = trust(first[0], len(ladder), min(others, default=None), price_usd * usd, steam_rub)
+            # A worldwide price far below the local one usually cannot be gifted to that country.
+            local = [p[0] for p in prices if not p[2]] + ([steam_rub / usd] if steam_rub else [])
+            if world and local and price_usd < min(local) * .7:
+                level, why = 'check', 'цена «Весь мир» намного ниже местной, гифт может не дойти'
+            if not sure:
+                level, why = 'check', 'издание у поставщика не проверено'
+            rows.append(dict(
+                app=app, region=region, site=site, usd=round(price_usd, 2), supplier=supplier, world=world,
+                second=[prices[1][1], round(prices[1][0], 2)] if len(prices) > 1 else None,
+                price=first[0], seller=first[1], url=first[2], seen=round(first[3]), sellers=len(ladder),
+                next=ladder[1] if len(ladder) > 1 else None, other=min(others) if others else None,
+                steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why))
+    apps = {r['app'] for r in rows}
+    games = {a: dict(name=names[a], day=round(per_day.get(a, 0), 2), top=top.get(a), mine=a in mine) for a in apps}
+    return dict(rate=usd, games=games, rows=rows)
+
+
+def sources(db, now=None):
+    """State of every source for the health screen."""
+    now = now or time.time()
+    out = {}
+    for name in ('GGsel', 'FunPay', 'Playerok'):
+        targets, ok = db.execute('SELECT count(*), sum(ok>0) FROM targets WHERE site=?', (name,)).fetchone()
+        apps = db.execute('SELECT count(DISTINCT app) FROM offers WHERE site=? AND seen>?',
+                          (name, now - FRESH[name] * 3600)).fetchone()[0]
+        reasons = db.execute("""SELECT state, count(*) FROM targets WHERE site=? AND state NOT IN ('new', 'priced')
+            GROUP BY state ORDER BY 2 DESC LIMIT 8""", (name,)).fetchall()
+        last = db.execute('SELECT ts, checked, priced, failed, note FROM runs WHERE source=? ORDER BY ts DESC LIMIT 1',
+                          (name,)).fetchone()
+        good = db.execute('SELECT max(ts) FROM runs WHERE source=? AND priced>0', (name,)).fetchone()[0]
+        out[name] = dict(targets=targets, checked=ok or 0, games=apps, reasons=reasons, last=last, good=good)
+    for name, games, seen, oldest in db.execute('SELECT supplier, count(DISTINCT app), max(seen), min(seen) FROM cost GROUP BY 1').fetchall():
+        out[name] = dict(games=games, good=seen, oldest=oldest, supplier=True)
+    return out
+
+
+def supplier_prices(db, now=None):
+    """{app: [(supplier, edition is confirmed, {region: usd})]}"""
+    out = defaultdict(list)
+    for supplier, app, edition, prices in db.execute(
+            'SELECT supplier, app, edition, prices FROM cost WHERE main=1 AND seen>?',
+            ((now or time.time()) - COST_DAYS * 86400,)):
+        out[app].append((supplier, bool(edition), json.loads(prices)))
+    return out
+
+
+def cost_for(suppliers, region):
+    """[(usd, supplier, worldwide, edition is confirmed)], cheapest first.
+
+    A price of an unknown edition is used only when nothing better is known."""
+    found = []
+    for supplier, sure, prices in suppliers:
+        usd = prices[region] if region in prices else prices.get(WORLD)
+        if usd:
+            found.append((usd, supplier, region not in prices, sure))
+    found.sort()
+    return [x for x in found if x[3]] or found
+
+
+def main_costs(db, apps, now=None):
+    """Cheapest supplier for own games, also for those nobody else sells."""
+    return {app: {r: best[0] for r in REGIONS if (best := cost_for(suppliers, r))}
+            for app, suppliers in supplier_prices(db, now).items() if app in apps}
+
+
+def changes(db, names, limit=300):
+    """Lowest prices that moved between the last two days."""
+    days = [d for d, in db.execute('SELECT DISTINCT day FROM history ORDER BY day DESC LIMIT 2')]
+    if len(days) < 2:
+        return []
+    rows = db.execute("""SELECT a.site, a.app, a.region, b.price, a.price FROM history a
+        JOIN history b USING(site, app, region) WHERE a.day=? AND b.day=? AND a.price<>b.price
+        ORDER BY abs(a.price - b.price) * 1.0 / b.price DESC LIMIT ?""", (*days, limit))
+    return [[site, names[app], region, old / 100, new / 100] for site, app, region, old, new in rows if app in names]
+
+
+def _average(total, listed, now):
+    try:
+        days = max(1, (date.fromtimestamp(now) - date.fromisoformat(listed[:10])).days)
+    except (TypeError, ValueError):
+        return 0
+    return total / days
+
+
+def _recent_sales(db):
+    """Sales per day over the last two weeks, for lots watched for at least three days."""
+    out = {}
+    for lot, a, b, x, y in db.execute("""SELECT lot, MIN(day), MAX(day), MIN(total), MAX(total) FROM sales
+            WHERE day>=date('now', '-14 days') GROUP BY lot"""):
+        days = (date.fromisoformat(b) - date.fromisoformat(a)).days
+        if days >= 3:
+            out[lot] = (y - x) / days
+    return out

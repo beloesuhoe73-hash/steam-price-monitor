@@ -1,0 +1,199 @@
+"""Reading titles, countries and prices. No network and no database here."""
+import re
+import unicodedata
+
+REGIONS = {
+    'RU': 'Россия', 'UA': 'Украина', 'KZ': 'Казахстан', 'BY': 'Беларусь', 'CIS': 'СНГ', 'UZ': 'Узбекистан',
+    'TR': 'Турция', 'AR': 'Аргентина', 'DE': 'Германия', 'PL': 'Польша', 'GB': 'Великобритания',
+    'CH': 'Швейцария', 'NO': 'Норвегия', 'EU': 'Европа', 'BR': 'Бразилия', 'MX': 'Мексика', 'CL': 'Чили',
+    'CO': 'Колумбия', 'PE': 'Перу', 'UY': 'Уругвай', 'CR': 'Коста-Рика', 'US': 'США', 'CA': 'Канада',
+    'IN': 'Индия', 'PK': 'Пакистан', 'BD': 'Бангладеш', 'LK': 'Шри-Ланка', 'ID': 'Индонезия',
+    'MY': 'Малайзия', 'PH': 'Филиппины', 'SG': 'Сингапур', 'TH': 'Таиланд', 'VN': 'Вьетнам', 'CN': 'Китай',
+    'HK': 'Гонконг', 'TW': 'Тайвань', 'JP': 'Япония', 'KR': 'Южная Корея', 'AE': 'ОАЭ',
+    'SA': 'Саудовская Аравия', 'QA': 'Катар', 'KW': 'Кувейт', 'AU': 'Австралия', 'NZ': 'Новая Зеландия',
+    'ZA': 'ЮАР',
+}
+
+
+def norm(s):
+    s = unicodedata.normalize('NFKC', re.sub('[™®©]', '', s or '')).lower().replace('ё', 'е')
+    return ' '.join(re.findall(r'[a-zа-я0-9]+', re.sub(r"['’`]", '', s)))
+
+
+_NAMES = {norm(label): code for code, label in REGIONS.items()}
+_NAMES.update({code.lower(): code for code in REGIONS})
+_NAMES.update({
+    'рф': 'RU', 'ру': 'RU', 'rus': 'RU', 'russia': 'RU', 'российская федерация': 'RU',
+    'укр': 'UA', 'ukraine': 'UA', 'кз': 'KZ', 'казахстан кз': 'KZ', 'kazakhstan': 'KZ',
+    'белоруссия': 'BY', 'belarus': 'BY', 'рб': 'BY', 'cis': 'CIS', 'страны снг': 'CIS',
+    'tur': 'TR', 'turkey': 'TR', 'usa': 'US', 'страны европы': 'EU', 'europe': 'EU',
+    'uk': 'GB', 'англия': 'GB', 'корея': 'KR', 'argentina': 'AR',
+})
+
+
+def _one_region(s):
+    x = norm(s)
+    if x in _NAMES:
+        return _NAMES[x]
+    # «Укр. UA», «США USA», «RU Россия»: every word group must name the same country.
+    words = x.split()
+    for cut in range(1, len(words)):
+        a, b = _NAMES.get(' '.join(words[:cut])), _NAMES.get(' '.join(words[cut:]))
+        if a and a == b:
+            return a
+    return None
+
+
+def regions(s):
+    """Countries named by one option. An unknown part makes the whole option unknown."""
+    s = re.sub(r'\([^()]*\)', ' ', s)                       # «СНГ (кроме RU, UA)»
+    s = re.sub(r',?\s*(?:не|кроме|без)\s.*$', '', s, flags=re.I)   # «Беларусь+СНГ, не РФ»
+    out = []
+    for part in re.split(r'[+/,|&]|\s+и\s+', s):
+        if not norm(part):
+            continue
+        code = _one_region(part)
+        if not code:
+            return []
+        if code not in out:
+            out.append(code)
+    return out
+
+
+def region(s):
+    found = regions(s)
+    return found[0] if len(found) == 1 else None
+
+
+def amount(s):
+    """«1 234,50 ₽» -> kopecks."""
+    m = re.fullmatch(r'\s*(\d{1,3}(?:[ \xa0\u202f]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s*₽\s*', s or '')
+    if not m:
+        return None
+    value = int(re.sub(r'\s', '', m[1])) * 100 + int((m[2] or '').ljust(2, '0'))
+    return value if 0 < value <= 100_000_000 else None
+
+
+STANDARD = re.compile(r'\b(?:standard|standart|стандартн\w*|базов\w*|обычн\w*|base)(?: (?:edition|издани\w*|верси\w*|game))?\b')
+EDITION = re.compile(
+    r'\b(?:deluxe|делюкс|ultimate|premium|gold|goty|complete|definitive|season|bundle|pack|edition|upgrade|'
+    r'collection|trilogy|remaster\w*|director\w*|издани\w*|набор|комплект|dlc|дополнени\w*|expansion|pass|soundtrack|саундтрек)\b')
+CHOICE = re.compile(r'\b(?:выбор|выбери\w*)(?: (?:издани\w*|верси\w*|регион\w*|стран\w*))?\b')
+NOT_GIFT = re.compile(
+    r'\b(?:ключ\w*|key|keys|аренд\w*|прокат\w*|аккаунт\w*|account|offline|офф?лайн|гостев\w*|пробн\w*|trial|guest|'
+    r'предзаказ\w*|preorder|доплат\w*|рандом\w*|случайн\w*|random|валют\w*|пополнен\w*|подписк\w*|xbox|ps[45]|epic|gog|'
+    r'любая игра|не подарок|не гифт|с заходом)\b')
+NOISE = re.compile(
+    r'^(?:(?:24 7|авто\w*|auto\w*|steam|стим|gift|gifts|гифт\w*|подар\w*|скидка|россия|рф|ru|sale|игра|купить) )+')
+TAIL = re.compile(
+    r'^(?:steam|стим|ru|рф|ру|росси\w*|авто\w*|auto\w*|gift\w*|подар\w*|гифт\w*|ua|kz|by|tr|global|мгновенн\w*|доставк\w*|'
+    r'украин\w*|казахстан\w*|беларус\w*|турци\w*|аргентин\w*|все|весь|мир|пк|pc|регион\w*|снг|для|быстр\w*|гарантия|на|'
+    r'лучш\w*|низк\w*|моментальн\w*|24|0|экшен|приключен\w*|страна|любо\w*|без|вашу?|ваш)(?: |$)')
+SEQUEL = re.compile(r'^(?:\d{1,4}|i{2,3}|iv|vi{0,3}|ix|x)(?: |$)')
+
+
+def after_name(name, title):
+    """Text after the game name, or None if the title is about something else.
+
+    Extra words that are neither delivery words nor an edition mean another product
+    («Slay the Spire 2» for «Slay the Spire»)."""
+    n, t = norm(name), norm(title)
+    if not n:
+        return None
+    for s in (t, NOISE.sub('', t)):
+        if s == n:
+            return ''
+        if s.startswith(n + ' '):
+            tail = s[len(n) + 1:]
+            # «24/7» after the name is a delivery note, any other number is a sequel.
+            if SEQUEL.match(tail) and not tail.startswith('24 7'):
+                return None
+            rest = CHOICE.sub(' ', STANDARD.sub(' ', tail)).strip()
+            rest = ' '.join(rest.split())
+            if not rest or TAIL.match(rest) or EDITION.search(rest):
+                return tail
+            return None
+    return None
+
+
+def base_edition(name, text):
+    """True when an edition label means the plain game."""
+    n, t = norm(name), norm(text)
+    if t == n:
+        return True
+    if t.startswith(n + ' '):
+        t = t[len(n) + 1:]
+    elif EDITION.search(n):
+        return False
+    return not STANDARD.sub('', t).strip()
+
+
+def tail_edition(tail):
+    """'base', 'choice' or 'other' for the text after the game name."""
+    if CHOICE.search(tail):
+        rest = CHOICE.sub(' ', STANDARD.sub(' ', tail))
+        return 'other' if EDITION.search(rest) else 'choice'
+    return 'other' if EDITION.search(STANDARD.sub(' ', tail)) else 'base'
+
+
+def says_gift(title, body=''):
+    text = norm(title + ' ' + body[:1700])
+    if re.search(r'\b(?:не|not) (?:(?:a|steam|стим|является|это) )*(?:гифт\w*|gift|подар\w*)\b', text):
+        return False
+    if re.search(r'\b(?:поставляется|выдается|получите|выдача|продается) (?:steam )?(?:ключ\w*|key|аккаунт\w*)\b', text):
+        return False
+    if NOT_GIFT.search(norm(title)):
+        return False
+    return bool(re.search(r'\b(?:гифт\w*|gift\w*|подар(?:ок|ком|ка|ки|ков)|подарен\w*)\b', text))
+
+
+class Games:
+    """Catalogue index: exact names first, then the longest matching name."""
+
+    def __init__(self, names):
+        self.names = dict(names)
+        self.exact, self.first = {}, {}
+        for app, name in self.names.items():
+            n = norm(name)
+            if len(n) < 2:
+                continue
+            self.exact.setdefault(n, []).append(app)
+            self.first.setdefault(n.split()[0], []).append((n, app))
+        for rows in self.first.values():
+            rows.sort(key=lambda r: -len(r[0]))
+
+    def by_name(self, text):
+        found = self.exact.get(norm(text), [])
+        return found[0] if len(found) == 1 else None
+
+    def by_title(self, title):
+        t = norm(title)
+        for s in dict.fromkeys((t, NOISE.sub('', t))):
+            if not s:
+                continue
+            hits = [(n, app) for n, app in self.first.get(s.split()[0], []) if s == n or s.startswith(n + ' ')]
+            if not hits:
+                continue
+            longest = [app for n, app in hits if len(n) == len(hits[0][0])]
+            if len(longest) != 1:
+                return None
+            return longest[0] if after_name(self.names[longest[0]], title) is not None else None
+        return None
+
+    def by_decorated(self, title):
+        """«СКИДКА【PEAK】БОНУС»: look at every fragment between decorations.
+
+        Exactly one game may be named, and nothing in the title may hint at an edition."""
+        found = set()
+        for part in re.split(r"[^\w\s:'’`&.,!™®–—-]+", unicodedata.normalize('NFKC', title)):
+            n = norm(part)
+            if len(n) < 4 or regions(part) or not NOISE.sub('', n + ' ').strip():
+                continue
+            app = self.by_title(part)
+            if app:
+                found.add(app)
+        if len(found) != 1:
+            return None
+        app = found.pop()
+        rest = norm(title).replace(norm(self.names[app]), ' ')
+        return None if EDITION.search(STANDARD.sub(' ', rest)) else app

@@ -55,7 +55,11 @@ class Site:
         self.page = page
 
     def _check(self):
-        if STOP.search(self.page.locator('body').inner_text(timeout=8000)[:1200]):
+        try:
+            text = self.page.locator('body').inner_text(timeout=8000)
+        except Exception as e:
+            raise Failed('page did not load') from e
+        if STOP.search(text[:1200]):
             raise Blocked('browser check')
 
     def _answer(self, wanted, action):

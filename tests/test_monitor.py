@@ -224,6 +224,32 @@ def test_playerok_tabs_share_one_queue(db, monkeypatch, bad, expected):
         assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 30
 
 
+def test_playerok_goes_on_after_a_stuck_page(db, monkeypatch):
+    from playwright.sync_api import TimeoutError as Stuck
+    d = data(**{str(i): f'Game {i}' for i in range(20)})
+    run.seed(db, d)
+    monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
+    monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
+
+    def check(site, app, name, section):
+        if app in ('3', '9'):
+            raise Stuck('30000ms exceeded')
+        return []
+    monkeypatch.setattr(run.playerok, 'check', check)
+    assert run.run_playerok(db, d, args(playerok=100, playerok_minutes=1, playerok_tabs=2)) == (20, 0, 2)
+
+
+def test_playerok_page_without_a_body_is_a_failure():
+    class Page:
+        def locator(self, css):
+            return self
+
+        def inner_text(self, timeout):
+            raise RuntimeError('timeout')
+    with pytest.raises(Failed):
+        run.playerok.Site(Page())._check()
+
+
 def test_refusal_keeps_what_was_collected(db, monkeypatch):
     d = data()
     d.ggsel = {'5': '1', '6': '1'}

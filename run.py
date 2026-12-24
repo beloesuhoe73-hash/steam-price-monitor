@@ -229,7 +229,7 @@ def run_funpay(db, data, args):
 def run_playerok(db, data, args):
     if not args.playerok:
         return None
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error as PlaywrightError, sync_playwright
     # First the games people already sell elsewhere, then the rest of the catalogue.
     wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
     todo = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24))
@@ -260,12 +260,14 @@ def run_playerok(db, data, args):
                     except Blocked:
                         halt.set()
                         return checked, priced, failed, REFUSED
-                    except Failed:
+                    except (Failed, PlaywrightError):      # a stuck page must not close the whole window
                         checked, failed, streak = checked + 1, failed + 1, streak + 1
                         store.finish_target(own, 'Playerok', app, app, 'error', False)
                         if streak >= 5:
                             halt.set()
                             raise Failed('many errors in a row') from None
+                        site.page.close()
+                        site = playerok.Site(browser.new_page(locale='ru-RU'))
                         continue
                     streak = 0
                     checked += 1

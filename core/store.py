@@ -66,10 +66,10 @@ def finish_target(db, site, key, app, state, ok, now=None):
                    (site, key, app, now, now if ok else 0, state, 0 if ok else 1))
 
 
-def due(db, site, hot, limit, hours, now=None):
+def due(db, site, hot, limit, hours, now=None, share=1 / 3):
     """Most overdue targets first. hours = (hot, priced, empty).
 
-    A third of the run is kept for ordinary games, or a long hot list would never let them through."""
+    A share of the run is kept for ordinary games, or a long hot list would never let them through."""
     now = now or time.time()
     priced = {a for a, in db.execute('SELECT DISTINCT app FROM offers WHERE site=?', (site,))}
     late = []
@@ -81,7 +81,7 @@ def due(db, site, hot, limit, hours, now=None):
     late.sort()
     first = [x for x in late if not x[0]]
     rest = late[len(first):]
-    keep = min(len(rest), limit // 3)
+    keep = min(len(rest), int(limit * share))
     chosen = first[:limit - keep]
     return [(key, app) for _, _, key, app in chosen + rest[:limit - len(chosen)]]
 

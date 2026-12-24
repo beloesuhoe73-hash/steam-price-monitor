@@ -56,16 +56,16 @@ class Site:
 
     def _check(self):
         try:
-            text = self.page.locator('body').inner_text(timeout=8000)
+            text = self.page.locator('body').inner_text(timeout=3000)
         except Exception as e:
             raise Failed('page did not load') from e
         if STOP.search(text[:1200]):
             raise Blocked('browser check')
 
-    def _answer(self, wanted, action):
+    def _answer(self, wanted, action, timeout=20000):
         """JSON the site sends in reply to `action`."""
         try:
-            with self.page.expect_response(wanted, timeout=20000) as got:
+            with self.page.expect_response(wanted, timeout=timeout) as got:
                 r = action()
                 if r is not None and r.status in (401, 403, 429, 503):
                     raise Blocked('refused')
@@ -86,8 +86,14 @@ class Site:
 
     def lots(self, section, query):
         """([lot], everything is on the first page)."""
-        data, items = self._answer(lambda r: FEED in r.url and r.request.method == 'POST', lambda: self.page.goto(
-            f'{HOST}/{section}?searchQuery={quote(query)}', wait_until='commit', timeout=60000))
+        def load(timeout):
+            return self._answer(lambda r: FEED in r.url and r.request.method == 'POST', lambda: self.page.goto(
+                f'{HOST}/{section}?searchQuery={quote(query)}', wait_until='commit', timeout=timeout), timeout)
+        try:
+            data, items = load(10000)
+        except Failed:          # now and then the site leaves a page hanging, the second try usually opens
+            self.page.wait_for_timeout(1000)
+            data, items = load(20000)
         self.page.wait_for_timeout(1000)
         return items, not data.get('hasNextPage')
 

@@ -232,7 +232,8 @@ def run_playerok(db, data, args):
     from playwright.sync_api import Error as PlaywrightError, sync_playwright
     # First the games people already sell elsewhere, then the rest of the catalogue.
     wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
-    todo = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24))
+    untried = {a for a, in db.execute("SELECT app FROM targets WHERE site='Playerok' AND tried=0")}
+    todo = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24), share=0 if wanted & untried else 1 / 3)
     # The time limit may cut the list short: a mixed order lets both groups move.
     random.shuffle(todo)
     sections = store.get(db, 'Playerok:sections', {})

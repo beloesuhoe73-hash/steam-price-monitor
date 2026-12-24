@@ -458,3 +458,34 @@ def test_open_page_notices_new_prices(db, tmp_path):
             page.evaluate(back)
         assert len(loads) == 2
         browser.close()
+
+
+def test_playerok_finishes_important_games_first(db, monkeypatch):
+    d = data(**{str(i): f'Game {i}' for i in range(12)})
+    d.hot = {'1', '2', '3', '4'}
+    run.seed(db, d)
+    monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
+    monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
+    seen = []
+    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section: seen.append(app) or [])
+    small = args(playerok=4, playerok_minutes=1, playerok_tabs=1)
+    run.run_playerok(db, d, small)
+    assert set(seen) == d.hot
+    run.run_playerok(db, d, small)
+    assert len(set(seen)) == 8
+
+
+def test_playerok_opens_a_hanging_page_again():
+    class Page:
+        def wait_for_timeout(self, ms):
+            pass
+    site, calls = run.playerok.Site(Page()), []
+
+    def answer(wanted, action, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise Failed('page did not load')
+        return {'hasNextPage': False}, []
+    site._answer = answer
+    assert site.lots('steam/games', 'Rust') == ([], True)
+    assert len(calls) == 2

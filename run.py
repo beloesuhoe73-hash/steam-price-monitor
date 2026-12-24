@@ -8,6 +8,7 @@ import argparse
 import csv
 import json
 import os
+import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -33,9 +34,6 @@ class Data:
         self.root = Path(root)
         self.names = {r['appid']: r['name'].removeprefix("'") for r in self.rows('games.csv')}
         self.ggsel, self.sections = json.loads((self.root / 'targets.json').read_text('utf8'))
-        self.playerok = {}
-        for r in self.rows('playerok.csv'):
-            self.playerok.setdefault(r['appid'], []).append(r['url'])
         pairs = (x.split('=') for x in (self.root / 'top-steam.txt').read_text().split())
         self.top = {app: int(place) for place, app in pairs}
         self.listings = self.rows('mine.csv')
@@ -72,6 +70,11 @@ def seed(db, data):
         with db:
             db.executemany("DELETE FROM offers WHERE site='FunPay' AND lot=? AND app=?", wrong)
         store.put(db, 'title rule', 1)
+    # The old search missed most sellers: check every game again. Old prices stay until then.
+    if store.get(db, 'playerok search', 0) < 1:
+        with db:
+            db.execute("UPDATE targets SET tried=0, ok=0, state='new', fails=0 WHERE site='Playerok'")
+        store.put(db, 'playerok search', 1)
     # Until the key of a supplier is installed its old prices are shown, clearly marked as an archive.
     have = {s.removesuffix(ARCHIVE) for s, in db.execute('SELECT DISTINCT supplier FROM cost')}
     games = {}
@@ -220,20 +223,26 @@ def run_playerok(db, data, args):
     if not args.playerok:
         return None
     from playwright.sync_api import sync_playwright
-    todo = store.due(db, 'Playerok', data.hot, args.playerok, (48, 60, 14 * 24))
+    # First the games people already sell elsewhere, then the rest of the catalogue.
+    wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
+    todo = store.due(db, 'Playerok', wanted, args.playerok, (48, 120, 14 * 24))
+    # The time limit may cut the list short: a mixed order lets both groups move.
+    random.shuffle(todo)
+    sections = store.get(db, 'Playerok:sections', {})
     checked = priced = failed = streak = 0
-    stop = time.monotonic() + args.minutes * 60
+    stop = time.monotonic() + args.playerok_minutes * 60
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='chrome')
-        page = browser.new_page(locale='ru-RU')
+        site = playerok.Site(browser.new_page(locale='ru-RU'))
         try:
             for _, app in todo:
                 if time.monotonic() > stop:
                     break
-                known = data.playerok.get(app, []) + [u for u, in db.execute(
-                    "SELECT DISTINCT url FROM offers WHERE site='Playerok' AND app=?", (app,))]
                 try:
-                    rows = playerok.check(page, app, data.names[app], known)
+                    if sections.get(app, ['', 0])[1] < time.time() - 30 * 86400:
+                        sections[app] = [site.section(data.names[app]), time.time()]
+                        store.put(db, 'Playerok:sections', sections)
+                    rows = playerok.check(site, app, data.names[app], sections.get(app, [''])[0])
                 except Blocked:
                     return checked, priced, failed, REFUSED
                 except Failed:
@@ -293,7 +302,8 @@ def main():
     ap.add_argument('--ggsel', type=int, default=900)
     ap.add_argument('--funpay', type=int, default=60)
     ap.add_argument('--funpay-pause', type=float, default=6, help='seconds between pages: the site asks to go slowly')
-    ap.add_argument('--playerok', type=int, default=60)
+    ap.add_argument('--playerok', type=int, default=200)
+    ap.add_argument('--playerok-minutes', type=float, default=15)
     ap.add_argument('--minutes', type=float, default=12, help='time limit of one source')
     args = ap.parse_args()
     data = Data(args.data)

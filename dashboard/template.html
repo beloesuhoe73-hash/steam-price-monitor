@@ -333,8 +333,8 @@ function moves(){
   box.append(D.changes.length?table([['Игра'],['Было'],['Стало'],['Изменение']],D.changes.filter(c=>c[4]!==c[3]).map(([site,name,region,a,b])=>el('tr',{},named(id[name],name,site+' · '+REG[region],title(site,name,part[name])),td(rub(a)),td(rub(b)),td(el('b',{},(b>a?'▲ +':'▼ −')+rub(Math.abs(b-a))),pct((b/a-1)*100))))):empty('Сравнивать пока не с чем: нужны данные хотя бы за два дня.'));
   return box;
 }
-const WHY={'another edition':'другое издание','no plain edition':'нет обычного издания','another game':'другая игра','country not stated':'страна не указана','not a gift':'не гифт','not on sale':'снят с продажи','extra paid option':'сложные доплаты','nothing suitable':'подходящих лотов нет'};
-const LIMIT={GGsel:36,FunPay:30,Playerok:96};
+const WHY={'another edition':'другое издание','no plain edition':'нет обычного издания','another game':'другая игра','country not stated':'страна не указана','not a gift':'не гифт','not on sale':'снят с продажи','extra paid option':'сложные доплаты','nothing suitable':'нет подарков'};
+const LIMIT={GGsel:36,FunPay:30,Playerok:168};
 const fresh=(name,h)=>!name.endsWith('(архив)')&&h.good&&Date.now()/1000-h.good<(LIMIT[name]||30)*3600;
 function state(){
   return el('div',{class:'src'},...Object.entries(D.health).map(([name,h])=>{const ok=fresh(name,h),done=h.targets?h.checked/h.targets*100:0;return el('div',{class:'panel'},

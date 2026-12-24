@@ -60,6 +60,22 @@ def regions(s):
     return out
 
 
+# Two-letter codes that are also ordinary words («no», «in») are left out: a title is free text.
+_IN_TITLE = {k: v for k, v in _NAMES.items() if len(k) > 2 or k in ('ru', 'рф', 'ру', 'kz', 'кз', 'by', 'рб', 'ua', 'tr')}
+_IN_TITLE.update({'eu': 'EU', 'arg': 'AR', 'россии': 'RU', 'казахстана': 'KZ', 'беларуси': 'BY', 'украины': 'UA', 'турции': 'TR'})
+_COUNTRY = re.compile(r'\b(?:%s)\b' % '|'.join(sorted(map(re.escape, _IN_TITLE), key=len, reverse=True)))
+_EXCEPT = r'(?<!\w)(?:кроме|без|не|except)\s'
+
+
+def title_regions(title):
+    """Countries named anywhere in a free title: «🌍 РФ + МИР», «для России | СНГ (без РФ)»."""
+    s = unicodedata.normalize('NFKC', title)
+    s = re.sub(r'[🙅⛔❌🚫][^\w]*', ' кроме ', s)
+    s = re.sub(rf'[(\[][^()\[\]]*{_EXCEPT}[^()\[\]]*[)\]]', ' ', s, flags=re.I)
+    s = re.sub(rf'{_EXCEPT}[\w\s+,/&]*', ' ', s, flags=re.I)
+    return list(dict.fromkeys(_IN_TITLE[m] for m in _COUNTRY.findall(norm(s))))
+
+
 def region(s):
     found = regions(s)
     return found[0] if len(found) == 1 else None

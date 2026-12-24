@@ -91,16 +91,64 @@ def test_funpay_section_without_type_and_platform():
     assert got == {('1', '1', 'KZ', 10000)}
 
 
-def page(title='Example Game Steam Gift', **fields):
-    fields = {'Регион': 'Россия', 'Способ получения': 'Подарок', 'Платформа': 'Steam', **fields}
-    return '\n'.join(['999 ₽', title, 'Купить', *(x for pair in fields.items() for x in pair)])
+@pytest.mark.parametrize('name, title, codes', [
+    ('Ready or Not', '⭐️ Ready or Not — 🎁 Steam Gift — 🌎 Россия + СНГ', ['RU', 'CIS']),
+    ('Deliverance II', '🎮 Deliverance 2 🎮|🎁Steam Gift🎁|🎯РФ+МИР🎯', ['RU']),
+    ('Example Game', '🎁STEAM ПОДАРКОМ | Example Game | ТОЛЬКО РФ🎁', ['RU']),
+    ('Example Game', 'РОССИЯ/БЕЛАРУСЬ] Example Game | 🎁 Steam Gift🎁', ['RU', 'BY']),
+    ('Example Game', 'Example Game (без РФ и РБ) | STEAM GIFT 🎁 | Казахстан и СНГ', ['KZ', 'CIS']),
+    ('Example Game', '🎁 Example Game | Standard Edition | Steam Gift | Регион: СНГ ⛔ не для РФ', ['CIS']),
+    ('Example Game', 'Example Game 🚀Steam подарок💎СНГ(CIS)(🙅‍♂️РФ)💎', ['CIS']),
+    ('Dead by Daylight', 'Dead by Daylight💙 STEAM GIFT💙 РФ', ['RU']),
+    ('Weird: Definitive Edition', 'Weird: Definitive Edition | STEAM GIFT | Россия', ['RU'])])
+def test_playerok_title(name, title, codes):
+    assert playerok.countries(name, title) == codes
 
 
-def test_playerok():
-    assert playerok.parse('Example Game', 'Example Game Steam Gift', page(), 'Shop') == ('RU', 99900, 'Shop')
-    for fields in ({'Регион': 'Любой'}, {'Издание': 'Deluxe'}, {'Платформа': 'Xbox'}, {'Способ получения': 'Ключ'}):
-        with pytest.raises(playerok.Skip):
-            playerok.parse('Example Game', 'Example Game Steam Gift', page(**fields), 'Shop')
+@pytest.mark.parametrize('title, reason', [
+    ('Example Game 2 | Steam Gift | Россия', 'another game'),
+    ('Example Game: Home Invasion | Steam Gift | Россия', 'another game'),
+    ('Example Game | Россия | Deluxe Edition | Steam Gift', 'another edition'),
+    ('Example Game + 3 DLC🎁Steam Gift🎁РФ', 'another edition'),
+    ('🔥Example Game🔥 Steam Gift | Россия | смена региона', 'another edition'),
+    ('Example Game 🔑 Ключ Steam | Россия', 'not a gift'),
+    ('Example Game | Steam РФ + ПОДАРОК', 'not a gift'),
+    ('Example Game | Steam Gift | ЛЮБОЙ РЕГИОН, КРОМЕ РОССИИ', 'country not stated')])
+def test_playerok_unsuitable(title, reason):
+    with pytest.raises(playerok.Skip, match=reason):
+        playerok.countries('Example Game', title)
+
+
+def feed(n, title='Example Game | Steam Gift | РФ+СНГ', price=500, seller='Shop'):
+    return {'slug': f'{n:012x}-example-game', 'name': title, 'price': price, 'seller': {'username': seller}}
+
+
+def test_playerok_offers():
+    rows = playerok.offers('1', 'Example Game', [feed(1, price=700), feed(1, price=700), feed(2, price=499.5), feed(3, seller=''),
+                                                 feed(4, price=None), feed(5, 'Example Game ключ РФ'), {'slug': 'bad'}])
+    assert [(r['region'], r['price']) for r in rows] == [('RU', 49950), ('CIS', 49950), ('RU', 70000), ('CIS', 70000)]
+    assert rows[0]['url'] == 'https://playerok.com/products/000000000002-example-game'
+    assert len(playerok.offers('1', 'Example Game', [feed(i) for i in range(30)], cap=3)) == 6
+
+
+def test_playerok_section():
+    games = [{'name': n, 'slug': s, 'categories': [{'slug': k}]} for n, s, k in (
+        ('Baldurs Gate', 'baldurs-gate', 'keys'), ('Example', 'example', 'keys'), ('Example Game', 'example-game', 'keys'),
+        ('Example Game Mobile', 'mobile', 'keys'), ('Deliverance 2', 'deliverance-2', 'coins'), ('Steam', 'steam', 'keys'))]
+    found = [playerok.best_section(n, games) for n in ("Baldur's Gate 3", 'Example Game II', 'Deliverance II', 'Steam World')]
+    assert found == ['baldurs-gate', 'example-game', '', '']
+
+
+def test_playerok_searches_the_own_section_too():
+    asked = []
+
+    class Site:
+        def lots(self, section, query):
+            asked.append((section, query))
+            return [feed(len(asked))], ' ' in query[12:]
+    assert len(playerok.check(Site(), '1', 'Example Game™', 'example/keys')) == 8
+    assert asked == [('steam/games', 'Example Game'), ('steam/games', 'Example Game gift'),
+                     ('example/keys', 'Example Game gift'), ('example/keys', 'Example Game подар')]
 
 
 @pytest.mark.parametrize('text, codes', [

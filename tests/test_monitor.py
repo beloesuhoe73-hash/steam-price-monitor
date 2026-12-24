@@ -23,7 +23,7 @@ def db(tmp_path):
 
 def data(**names):
     return SimpleNamespace(names=names or {'1': 'Example Game', '2': 'Other'}, mine={'1'}, top={'1': 5}, hot={'1'}, listings=[
-        {'ggsel': '10', 'appid': '1', 'game': 'Example Game', 'edition': ''}], ggsel={}, sections={}, archive=[], playerok={})
+        {'ggsel': '10', 'appid': '1', 'game': 'Example Game', 'edition': ''}], ggsel={}, sections={}, archive=[])
 
 
 def sell(db, site, prices, app='1', region='RU', now=NOW, **more):
@@ -169,6 +169,19 @@ def test_queue_order(db):
 
 def args(**more):
     return SimpleNamespace(**{'ggsel': 10, 'funpay': 10, 'funpay_pause': 0, 'playerok': 0, 'minutes': 1, **more})
+
+
+def test_playerok_queue_starts_again_once_and_keeps_prices(db):
+    d = data()
+    run.seed(db, d)
+    sell(db, 'Playerok', [700])
+    store.finish_target(db, 'Playerok', '1', '1', 'priced', True)
+    run.seed(db, d)
+    assert db.execute("SELECT ok>0 FROM targets WHERE key='1'").fetchone()[0]
+    store.put(db, 'playerok search', 0)
+    run.seed(db, d)
+    assert db.execute("SELECT ok, state FROM targets WHERE key='1'").fetchone() == (0, 'new')
+    assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 1
 
 
 def test_refusal_keeps_what_was_collected(db, monkeypatch):

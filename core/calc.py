@@ -17,7 +17,7 @@ FEES = {
     'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True, 'guess': True},      # the buyer pays the fee on top
 }
 COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
-FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 96}     # hours
+FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 168}     # hours
 
 COST_DAYS = 7      # an older supplier price is not used at all
 ARCHIVE = ' (архив)'   # old prices typed in by hand, used only where no live supplier sells

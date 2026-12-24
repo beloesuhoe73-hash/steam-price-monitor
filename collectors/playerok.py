@@ -1,142 +1,176 @@
-"""Playerok lots through a normal browser page. The site draws prices with scripts."""
+"""Playerok lots through a normal browser page: the site draws its lists with scripts.
+
+The search over listings answers with titles, prices and sellers at once, so lot pages are not opened."""
 import re
-import time
+from urllib.parse import quote
 
 from core import text as t
 from .web import Blocked, Failed
 
 SITE = 'Playerok'
 HOST = 'https://playerok.com'
-PRODUCT = re.compile(r'https://playerok\.com/products/[a-f0-9]{12}-[\w-]+/?')
+FEED = '/v1/catalog/items/category-feed'
+GAMES = '/v1/catalog/games'
+COMMON = 'steam/games'                      # one section for all games
+OTHER = {'drugie-igry', 'drugie-prilozheniya', 'steam'}
 STOP = re.compile(r'captcha|проверка браузера|слишком много запросов|вы не робот|verify you are human|too many requests|'
                   r'access denied|доступ ограничен|just a moment', re.I)
+ROMAN = {'ii': '2', 'iii': '3', 'iv': '4', 'v': '5', 'vi': '6', 'vii': '7', 'viii': '8', 'ix': '9'}
+EXTRA = re.compile(r'\b(?:длс|смена региона|смен\w* регион\w*)\b')
 
 
 class Skip(Exception):
-    """A readable card that is not a plain Steam gift of this game."""
+    """A lot that is not a plain Steam gift of this game."""
 
 
-def _check(page):
-    if STOP.search(page.locator('body').inner_text(timeout=8000)[:1200]):
-        raise Blocked('browser check')
+def _numbers(s):
+    """«Deliverance II» and «Deliverance 2» are the same game."""
+    return ' '.join(ROMAN.get(w, w) for w in t.norm(s).split())
 
 
-def _open(page, url):
-    r = page.goto(url, wait_until='commit', timeout=60000)
-    if not r or r.status in (401, 403, 429, 503):
-        raise Blocked('refused')
-    if not r.ok or page.url.rstrip('/') != url.rstrip('/'):
-        raise Skip('redirect')
-    page.wait_for_timeout(2500)
-    _check(page)
-
-
-def search(page, name):
-    """Lot links of the game's «Keys» section, most relevant first."""
-    _open(page, HOST + '/')
-    inputs = page.locator('input[data-slot=search-input]:visible')
-    inputs.first.locator('..').click(timeout=8000)
-    page.wait_for_timeout(800)
-    inputs.last.fill(name, timeout=5000)
-    page.wait_for_timeout(2300)
-    _check(page)
-    links = page.locator('a[href*="/keys"]').evaluate_all('xs=>xs.map(a=>[a.href,a.innerText.split("\\n")[0]])')
-    for url, label in links:
-        if t.norm(label) != t.norm(name) or not re.fullmatch(r'https://playerok\.com/[\w.-]+/keys', url):
-            continue
-        page.wait_for_timeout(1500)
-        page.locator(f'a[href="{url.removeprefix(HOST)}"],a[href="{url}"]').first.click(timeout=12000)
-        page.wait_for_url(url, wait_until='commit', timeout=20000)
-        page.wait_for_timeout(2500)
-        _check(page)
-        page.locator('a[href*="/products/"]').first.wait_for(state='attached', timeout=16000)
-        page.wait_for_timeout(1200)
-        cards = page.locator('a[href*="/products/"]').evaluate_all('xs=>xs.map(a=>[a.href,a.innerText])')
-        return list(dict.fromkeys(u for u, text in cards if PRODUCT.fullmatch(u) and _title_ok(name, text)))
-    return []
-
-
-def _title_ok(name, text):
-    return any(t.after_name(name, line) is not None and t.tail_edition(t.after_name(name, line)) == 'base'
-               and t.says_gift(line) for line in text.splitlines())
-
-
-def read(page, url, app, name):
-    if not PRODUCT.fullmatch(url):
-        raise Skip('bad link')
-    _open(page, url)
-    page.locator('h1:visible').first.wait_for(timeout=18000)
-    page.wait_for_timeout(1100)
-    title = page.locator('h1:visible').first.inner_text().strip()
-    body = page.locator('body').inner_text()
-    profiles = page.locator('a[href*="/profile/"]').evaluate_all('''xs=>xs.filter(a=>{
-        const buy=[...document.querySelectorAll('button')].find(x=>x.innerText.trim()==='Купить')
-        return buy && (a.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING)
-    }).map(a=>a.pathname)''')
-    seller = next((m[1] for p in profiles if (m := re.fullmatch(r'/profile/([^/]+)/(?:reviews|products)', p))), '')
-    code, price, seller = parse(name, title, body, seller)
-    return dict(lot=url.rsplit('/', 1)[-1].split('-')[0], app=app, region=code, price=price, seller=seller,
-                url=url, title=title)
-
-
-def parse(name, title, body, seller):
-    tail = t.after_name(name, title)
-    if tail is None or t.tail_edition(tail) != 'base':
-        raise Skip('another game or edition')
-    lines = [s.strip() for s in body.splitlines() if s.strip()]
-    if title not in lines or 'Купить' not in lines:
-        raise Skip('no active offer')
-    n = lines.index(title)
-    if re.search(r'продано|товар недоступен|снят с продажи', body[:500], re.I):
-        raise Skip('sold')
-    prices = {t.amount(v) for v in lines[:n]} - {None}
-    if len(prices) != 1:
-        raise Skip('unclear price')
-    details = lines[n:][:26]
-
-    def field(key):
-        return next((v for k, v in zip(details, details[1:]) if k == key), '')
-    if 'Официально от Playerok' in details:
-        seller = 'Playerok'
-    if not seller:
-        raise Skip('no seller')
-    if field('Издание') and not t.base_edition(name, field('Издание')):
-        raise Skip('another edition')
-    if field('Платформа') not in ('', 'PC', 'ПК', 'Steam'):
-        raise Skip('another platform')
-    if field('Игра') and t.norm(field('Игра')) != t.norm(name):
+def countries(name, title):
+    """Countries of a plain Steam gift. The title is the only description a list has."""
+    # «+ ПОДАРОК» is a bonus to a key or an account, not the way of delivery.
+    title = re.sub(r'\+\s*подар\w*', ' | ', title, flags=re.I)
+    pieces = ' | '.join(_numbers(x) for x in t.fragments(title))
+    name = _numbers(name)
+    if not t.names_exactly(name, pieces):
         raise Skip('another game')
-    delivery = field('Способ получения')
-    if delivery and t.norm(delivery) not in ('подарок', 'steam gift', 'гифт', 'подарок steam'):
+    # Without the name: «Ready or Not — Steam Gift» must not be read as «not Steam Gift».
+    rest = re.sub(rf'(?<!\w){re.escape(name)}(?!\w)', ' | ', pieces)
+    if t.EDITION.search(t.STANDARD.sub(' ', rest)) or EXTRA.search(rest):
+        raise Skip('another edition')
+    if not t.says_gift(rest):
         raise Skip('not a gift')
-    if not re.search(r'\b(?:steam|стим)\b', ' '.join(details), re.I) or not t.says_gift(title, delivery):
-        raise Skip('not a gift')
-    code = t.region(field('Регион'))
-    if not code:
+    codes = t.title_regions(re.sub(re.escape(name), ' | ', title, flags=re.I))
+    if not codes:
         raise Skip('country not stated')
-    return code, prices.pop(), seller
+    return codes
 
 
-def check(page, app, name, known, cap=4):
-    """Returns (offers, readable). readable=False means nothing could be verified this time."""
-    urls, problems = list(known), 0
-    try:
-        urls += search(page, name)
-    except Blocked:
-        raise
-    except Exception:
-        problems += 1
-    rows = []
-    for url in list(dict.fromkeys(urls))[:cap]:
-        time.sleep(1.5)
+class Site:
+    """One open browser page. Every answer is the one the page itself asks for."""
+
+    def __init__(self, page):
+        self.page = page
+
+    def _check(self):
+        if STOP.search(self.page.locator('body').inner_text(timeout=8000)[:1200]):
+            raise Blocked('browser check')
+
+    def _answer(self, wanted, action):
+        """JSON the site sends in reply to `action`."""
         try:
-            rows.append(read(page, url, app, name))
-        except (Blocked, KeyboardInterrupt):
+            with self.page.expect_response(wanted, timeout=20000) as got:
+                r = action()
+                if r is not None and r.status in (401, 403, 429, 503):
+                    raise Blocked('refused')
+        except Blocked:
             raise
+        except Exception as e:
+            self._check()
+            raise Failed('page did not load') from e
+        if got.value.status in (401, 403, 429, 503):
+            raise Blocked('refused')
+        try:
+            items = got.value.json()['items']
+        except Exception as e:
+            raise Failed('unexpected answer') from e
+        if not isinstance(items, list):
+            raise Failed('unexpected answer')
+        return got.value.json(), items
+
+    def lots(self, section, query):
+        """([lot], everything is on the first page)."""
+        data, items = self._answer(lambda r: FEED in r.url and r.request.method == 'POST', lambda: self.page.goto(
+            f'{HOST}/{section}?searchQuery={quote(query)}', wait_until='commit', timeout=60000))
+        self.page.wait_for_timeout(1000)
+        return items, not data.get('hasNextPage')
+
+    def _search_box(self):
+        """The search line at the top of any page. The home page is opened only when there is none."""
+        box = self.page.locator('input[data-slot=search-input]:visible')
+        for home in (False, True):
+            try:
+                if home:
+                    r = self.page.goto(HOST + '/', wait_until='commit', timeout=60000)
+                    if r is not None and r.status in (401, 403, 429, 503):
+                        raise Blocked('refused')
+                    self.page.wait_for_timeout(2000)
+                elif not box.count():
+                    continue
+                box.first.locator('..').click(timeout=8000)
+                self.page.wait_for_timeout(500)
+                return box
+            except Blocked:
+                raise
+            except Exception:
+                continue
+        self._check()
+        raise Failed('no search box')
+
+    def section(self, name):
+        """Address of the game's own section, '' when there is none."""
+        words = re.sub('[™®©]', '', name).strip()
+        # The search is literal: «Baldur's Gate 3» finds nothing while the section is «Baldurs Gate».
+        short = re.sub(r"\s+(?:\d+|[IVX]+)$", '', words.split(':')[0]).strip()
+        box = self._search_box()
+        for query in dict.fromkeys((words, short)):
+            _, games = self._answer(lambda r: r.url.endswith(GAMES) and query in _asked(r),
+                                    lambda: box.last.fill(query, timeout=5000))
+            slug = best_section(name, games)
+            if slug:
+                return slug + '/keys'
+        return ''
+
+
+def _asked(response):
+    try:
+        return response.request.post_data_json['filter'].get('name') or ''
+    except Exception:
+        return ''
+
+
+def best_section(name, games):
+    """The longest section name the game name starts with: «Helldivers» for «HELLDIVERS 2»."""
+    name, found = _numbers(name) + ' ', []
+    for g in games:
+        label = _numbers(g.get('name'))
+        kinds = {c.get('slug') for c in g.get('categories') or g.get('gameCategories') or []}
+        if label and name.startswith(label + ' ') and g.get('slug') not in OTHER and 'keys' in kinds:
+            found.append((len(label), g['slug']))
+    return max(found)[1] if found else ''
+
+
+def offers(app, name, lots, cap=10):
+    """Confirmed gifts, the cheapest `cap` for every country."""
+    rows, taken = {}, {}
+    for x in sorted((x for x in lots if isinstance(x.get('price'), (int, float)) and x['price'] > 0), key=lambda x: x['price']):
+        seller = (x.get('seller') or {}).get('username')
+        if not seller or not re.fullmatch(r'[a-f0-9]{12}-[\w-]+', x.get('slug') or ''):
+            continue
+        try:
+            codes = countries(name, x.get('name') or '')
         except Skip:
-            pass
-        except Exception:
-            problems += 1
-    if problems and not rows:
-        raise Failed('page did not load')
-    return rows
+            continue
+        for code in codes:
+            lot = x['slug'].split('-')[0]
+            if (lot, code) in rows or taken.get(code, 0) >= cap:
+                continue
+            taken[code] = taken.get(code, 0) + 1
+            rows[lot, code] = dict(lot=lot, app=app, region=code, price=round(x['price'] * 100), seller=seller,
+                                   url=f"{HOST}/products/{x['slug']}", title=x['name'])
+    return list(rows.values())
+
+
+def check(site, app, name, section=''):
+    """Gifts of one game from the common Steam section and from its own one."""
+    query = re.sub('[™®©]', '', name).strip()
+    lots, complete = site.lots(COMMON, query)
+    if not complete:
+        lots = lots + site.lots(COMMON, query + ' gift')[0]
+    if section:
+        lots = lots + site.lots(section, query + ' gift')[0]
+        more, complete = site.lots(section, query + ' подар')       # the start of a word finds all its forms
+        lots = lots + more + ([] if complete else site.lots(section, query + ' подарком')[0])
+    return offers(app, name, lots)

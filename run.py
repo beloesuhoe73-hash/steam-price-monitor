@@ -110,9 +110,9 @@ def run_supplier(name):
         key = os.environ.get(variable)
         if not key:
             return None
-        # A full pass once a day also catches changes the incremental feed could miss.
+        # The incremental feed was seen to miss small changes, so everything is read again several times a day.
         since = store.get(db, f'{name}:since')
-        full = not since or time.time() - store.get(db, f'{name}:full', 0) > 22 * 3600
+        full = not since or time.time() - store.get(db, f'{name}:full', 0) > 5.5 * 3600
         started, count, stamp = time.time(), 0, None
         for rows, server_time, removed in read(key, None if full else since):
             stamp = stamp or server_time

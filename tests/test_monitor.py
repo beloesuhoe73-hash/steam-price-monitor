@@ -111,6 +111,31 @@ def test_closed_country_and_unknown_edition(db):
     assert rows(db)['2', 'GGsel', 'RU']['supplier'] == 'SkyZiro'
 
 
+def test_country_closed_by_the_supplier(db):
+    """A worldwide gift is not trusted where a supplier with country prices does not sell the game."""
+    cost(db, KZ=10)
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 9})], NOW)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    r = rows(db)['1', 'GGsel', 'RU']
+    assert (r['trust'], r['why']) == ('check', 'поставщик не продаёт игру в эту страну')
+
+
+def test_live_supplier_goes_before_the_archive(db):
+    cost(db, RU=10)
+    store.save_cost(db, 'G-Engine' + calc.ARCHIVE, [('1', 'g', 'Example Game', True, {'WW': 9})], NOW)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    assert rows(db)['1', 'GGsel', 'RU']['supplier'] == 'SkyZiro'
+
+
+def test_saved_lots_of_other_games_are_dropped_once(db):
+    d = data()
+    for lot, title in (('5:1', 'Example Game Breakpoint | Steam Gift'), ('5:2', 'Example Game | Steam Gift'), ('211:3', 'Example Game X')):
+        store.replace_offers(db, 'FunPay', 'lot=?', (lot,), [dict(lot=lot, app='1', region='RU', price=1, seller='s', url='', title=title)])
+    run.seed(db, d)
+    assert [x for x, in db.execute('SELECT lot FROM offers ORDER BY 1')] == ['211:3', '5:2']
+
+
+
 def test_supplier_price_older_than_a_week_is_ignored(db):
     cost(db, RU=1, now=NOW - 8 * 86400)
     sell(db, 'GGsel', [1300, 1310, 1350])

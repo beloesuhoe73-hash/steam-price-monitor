@@ -18,11 +18,11 @@ from collectors import funpay, ggsel, playerok, reference
 from collectors.suppliers import SUPPLIERS
 from collectors.web import Blocked, Failed
 from core import calc, store
-from core.text import Games
+from core.calc import ARCHIVE
+from core.text import Games, names_exactly
 from dashboard import build
 
 MSK = timezone(timedelta(hours=3))
-ARCHIVE = ' (архив)'
 REFUSED = 'сайт ограничил доступ, пауза на час'
 
 
@@ -64,6 +64,14 @@ def seed(db, data):
                        [('GGsel', k, a) for k, a in data.ggsel.items() if a in data.names] +
                        [('FunPay', k, a) for k, a in data.sections.items() if a in data.names] +
                        [('Playerok', a, a) for a in data.names])
+    # Lots saved before the stricter title rule: drop the ones that sell another game.
+    if store.get(db, 'title rule', 0) < 1:
+        wrong = [(lot, app) for lot, app, title in db.execute(
+            "SELECT DISTINCT lot, app, title FROM offers WHERE site='FunPay' AND lot NOT LIKE ?", (funpay.MAIN + ':%',))
+            if not names_exactly(data.names.get(app, ''), title)]
+        with db:
+            db.executemany("DELETE FROM offers WHERE site='FunPay' AND lot=? AND app=?", wrong)
+        store.put(db, 'title rule', 1)
     # Until the key of a supplier is installed its old prices are shown, clearly marked as an archive.
     have = {s.removesuffix(ARCHIVE) for s, in db.execute('SELECT DISTINCT supplier FROM cost')}
     games = {}

@@ -113,3 +113,14 @@ def test_regions(text, codes):
 
 def test_same_name_is_not_guessed():
     assert t.Games({'1': 'Prey', '2': 'PREY'}).by_name('prey') is None
+
+
+@pytest.mark.parametrize('name, title, same', [
+    ("Tom Clancy's Ghost Recon®", "🎁 (PC) TOM CLANCY’S GHOST RECON BREAKPOINT | STEAM GIFT", False),
+    ('God of War', 'God of War Ragnarök | STEAM GIFT', False),
+    ('Among Us', '✅ Among Us VR за 10 минут (Steam Россия)', False),
+    ('Among Us', '✅ Among Us за 10 минут (Steam Россия)', True),
+    ('SPORE™', '24/7⚡️ SPORE™ | 🌍РФ+МИР | 🎁Steam', True),
+    ('Red Dead Redemption', '〘✦〙RED DEAD REDEMPTION STANDARD〖✦〗RU〖✦〗STEAM ПОДАРОК', True)])
+def test_title_names_exactly_this_game(name, title, same):
+    assert t.names_exactly(name, title) == same

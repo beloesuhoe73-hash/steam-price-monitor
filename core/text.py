@@ -88,7 +88,7 @@ NOISE = re.compile(
 TAIL = re.compile(
     r'^(?:steam|стим|ru|рф|ру|росси\w*|авто\w*|auto\w*|gift\w*|подар\w*|гифт\w*|ua|kz|by|tr|global|мгновенн\w*|доставк\w*|'
     r'украин\w*|казахстан\w*|беларус\w*|турци\w*|аргентин\w*|все|весь|мир|пк|pc|регион\w*|снг|для|быстр\w*|гарантия|на|'
-    r'лучш\w*|низк\w*|моментальн\w*|24|0|экшен|приключен\w*|страна|любо\w*|без|вашу?|ваш)(?: |$)')
+    r'за|в|игра|cis|kzt?|uah?|лучш\w*|низк\w*|моментальн\w*|24|0|экшен|приключен\w*|страна|любо\w*|без|вашу?|ваш)(?: |$)')
 SEQUEL = re.compile(r'^(?:\d{1,4}|i{2,3}|iv|vi{0,3}|ix|x)(?: |$)')
 
 
@@ -114,6 +114,21 @@ def after_name(name, title):
                 return tail
             return None
     return None
+
+
+def fragments(title):
+    """Pieces of a title between decorations: «СКИДКА【PEAK】БОНУС»."""
+    return re.split(r"[^\w\s:'’`&.,!–—-]+", unicodedata.normalize('NFKC', re.sub('[™®©]', '', title)))
+
+
+def names_exactly(name, title):
+    """False when the title goes on to another product: «God of War Ragnarök» for «God of War»."""
+    n, tails = norm(name), []
+    for part in map(norm, fragments(title)):
+        m = re.search(rf'(?:^| ){re.escape(n)}(?: |$)', part)
+        if m:
+            tails.append(' '.join(CHOICE.sub(' ', STANDARD.sub(' ', part[m.end():])).split()))
+    return bool(tails) and all(not x or TAIL.match(x) for x in tails)
 
 
 def base_edition(name, text):
@@ -185,7 +200,7 @@ class Games:
 
         Exactly one game may be named, and nothing in the title may hint at an edition."""
         found = set()
-        for part in re.split(r"[^\w\s:'’`&.,!™®–—-]+", unicodedata.normalize('NFKC', title)):
+        for part in fragments(title):
             n = norm(part)
             if len(n) < 4 or regions(part) or not NOISE.sub('', n + ' ').strip():
                 continue

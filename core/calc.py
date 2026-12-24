@@ -19,6 +19,7 @@ COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit
 FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 96}     # hours
 
 COST_DAYS = 7      # an older supplier price is not used at all
+ARCHIVE = ' (архив)'   # old prices typed in by hand, used only where no live supplier sells
 WORLD = 'WW'       # one price for every country, the country itself is not confirmed
 
 
@@ -91,7 +92,8 @@ def collect(db, names, mine=(), top=None, now=None):
             if world and local and price_usd < min(local) * .7:
                 level, why = 'check', 'цена «Весь мир» намного ниже местной, гифт может не дойти'
             if not sure:
-                level, why = 'check', 'издание у поставщика не проверено'
+                level, why = 'check', ('поставщик не продаёт игру в эту страну' if world and closed(cost[app], region)
+                                       else 'издание у поставщика не проверено')
             rows.append(dict(
                 app=app, region=region, site=site, usd=round(price_usd, 2), supplier=supplier, world=world,
                 second=[prices[1][1], round(prices[1][0], 2)] if len(prices) > 1 else None,
@@ -141,16 +143,23 @@ def supplier_prices(db, names, now=None):
     return out, chosen
 
 
-def cost_for(suppliers, region):
-    """[(usd, supplier, worldwide, edition is confirmed)], cheapest first.
+def closed(suppliers, region):
+    """A supplier with prices by country does not offer the plain game there: a worldwide gift would hardly work."""
+    return any(sure and prices and WORLD not in prices and region not in prices for _, sure, prices in suppliers)
 
-    A price of an unknown edition is used only when nothing better is known."""
+
+def cost_for(suppliers, region):
+    """[(usd, supplier, worldwide, edition and country are confirmed)], live suppliers first, then by price.
+
+    An unconfirmed price is used only when nothing better is known."""
+    shut = closed(suppliers, region)
     found = []
     for supplier, sure, prices in suppliers:
         usd = prices[region] if region in prices else prices.get(WORLD)
         if usd:
-            found.append((usd, supplier, region not in prices, sure))
-    found.sort()
+            world = region not in prices
+            found.append((usd, supplier, world, sure and not (world and shut)))
+    found.sort(key=lambda x: (x[1].endswith(ARCHIVE), x[0]))
     return [x for x in found if x[3]] or found
 
 

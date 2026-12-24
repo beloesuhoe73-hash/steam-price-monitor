@@ -85,6 +85,8 @@ def offers(section, rows, games, app=None):
                 continue
             if t.EDITION.search(t.STANDARD.sub(' ', words.replace(name, ' '))):
                 continue
+            if not t.names_exactly(games.names[found], title):
+                continue
             longer = games.by_title(title)
             if longer and longer != found:
                 continue

@@ -3,8 +3,9 @@
 Profit itself is calculated in dashboard/template.html, so that fees can be changed on the page."""
 import json
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
+from statistics import median
 
 from .text import REGIONS, base_edition
 
@@ -12,8 +13,8 @@ from .text import REGIONS, base_edition
 # (the owner's figure). The others are estimates to confirm.
 FEES = {
     'GGsel': {'market': 7.7, 'payout': 0.1, 'markup': False, 'parts': [['Комиссия GGsel', 5.0], ['Платёжный сервис', 2.7]]},
-    'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False},
-    'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True},      # the buyer pays the fee on top
+    'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False, 'guess': True},
+    'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True, 'guess': True},      # the buyer pays the fee on top
 }
 COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
 FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 96}     # hours
@@ -96,7 +97,7 @@ def collect(db, names, mine=(), top=None, now=None):
                                        else 'издание у поставщика не проверено')
             rows.append(dict(
                 app=app, region=region, site=site, usd=round(price_usd, 2), supplier=supplier, world=world,
-                second=[prices[1][1], round(prices[1][0], 2)] if len(prices) > 1 else None,
+                others=[[name, round(value, 2)] for value, name, *_ in prices[1:]],
                 price=first[0], seller=first[1], url=first[2], seen=round(first[3]), sellers=len(ladder),
                 next=ladder[1] if len(ladder) > 1 else None, other=min(others) if others else None,
                 steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why,
@@ -168,6 +169,53 @@ def main_costs(db, apps, names, now=None):
     """Cheapest supplier for own games, also for those nobody else sells."""
     return {app: {r: best[0] for r in REGIONS if (best := cost_for(suppliers, r))}
             for app, suppliers in supplier_prices(db, names, now)[0].items() if app in apps}
+
+
+def compare(db, names, now=None):
+    """Suppliers against each other in every country, only games that two or more of them sell there."""
+    stock = supplier_prices(db, names, now)[0]
+    out = []
+    for region in REGIONS:
+        if region == WORLD:
+            continue
+        wins, gaps, common, doubt = Counter(), defaultdict(list), 0, 0
+        for suppliers in stock.values():
+            found = [x for x in cost_for(suppliers, region) if x[3] and not x[1].endswith(ARCHIVE)]
+            if len(found) < 2:
+                continue
+            common += 1
+            (low, name, world, _), rest = found[0], found[1][0]
+            if low > rest * .999:      # the same price
+                continue
+            wins[name] += 1
+            gaps[name].append((1 - low / rest) * 100)
+            # Such a price may belong to another country, see collect().
+            doubt += world and any(low < x[0] * .7 for x in found if not x[2])
+        if common:
+            leader = max(wins, key=wins.get, default=None)
+            out.append(dict(region=region, common=common, wins=dict(wins), leader=leader, doubt=doubt,
+                            gap=round(median(gaps[leader]), 1) if leader else 0))
+    return out
+
+
+def cost_changes(db, names, now=None, hours=48, limit=200):
+    """Supplier prices that moved lately: the biggest move of a game, the edition used in the calculation."""
+    now = now or time.time()
+    chosen = supplier_prices(db, names, now)[1]
+    logs = defaultdict(list)
+    for supplier, app, sub, region, usd, ts in db.execute(
+            'SELECT supplier, app, sub, region, usd, ts FROM cost_log ORDER BY ts'):
+        if app in names and chosen.get((supplier, app)) == sub:
+            logs[supplier, app, region].append((usd, ts))
+    best = {}
+    for (supplier, app, region), log in logs.items():
+        if len(log) < 2 or now - log[-1][1] > hours * 3600 or abs(log[-1][0] - log[-2][0]) < .05:
+            continue
+        old, (new, ts) = log[-2][0], log[-1]
+        move = abs(new / old - 1)
+        if move > best.get((supplier, app), (0,))[0]:
+            best[supplier, app] = move, [supplier, names[app], region, old, new, round(ts)]
+    return [x for _, x in sorted(best.values(), key=lambda x: -x[0])[:limit]]
 
 
 def changes(db, names, limit=300):

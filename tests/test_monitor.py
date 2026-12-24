@@ -75,8 +75,8 @@ def test_cheapest_supplier_and_worldwide_price(db):
     sell(db, 'GGsel', [1300, 1310, 1350])
     sell(db, 'GGsel', [1300, 1310, 1350], region='KZ')
     ru, kz = rows(db)['1', 'GGsel', 'RU'], rows(db)['1', 'GGsel', 'KZ']
-    assert (ru['supplier'], ru['world'], ru['second']) == ('G-Engine', True, ['SkyZiro', 10])
-    assert (kz['supplier'], kz['world'], kz['second']) == ('SkyZiro', False, ['G-Engine', 9])
+    assert (ru['supplier'], ru['world'], ru['others']) == ('G-Engine', True, [['SkyZiro', 10]])
+    assert (kz['supplier'], kz['world'], kz['others']) == ('SkyZiro', False, [['G-Engine', 9]])
 
 
 def test_worldwide_price_far_below_the_local_one_is_checked(db):
@@ -293,10 +293,16 @@ def test_page_profit_and_safety(db, tmp_path):
             'Закупка', 'Комиссия GGsel', 'Платёжный сервис', 'Вывод денег', 'Резерв на возвраты']
         assert page.evaluate("results('GGsel','SPORE™ - A&B')") == 'https://ggsel.net/search/SPORE%20%2D%20A%26B'
         assert page.evaluate("results('FunPay','Rust','1053')") == 'https://funpay.com/lots/1053/'
+        # The first screen: the country and site map leads to the list of positions.
+        assert page.locator('.game .place.yes').count() == 1 and page.locator('.game .place').count() == 3
+        page.get_by_role('button', name='Все страны и поставщики').click()
+        assert '$10.00' in page.locator('.game table').inner_text()
+        page.get_by_role('button', name='GGsel, Россия: 1, показать').click()
+        assert page.get_by_role('tab', name='Что продавать').get_attribute('aria-selected') == 'true'
         page.locator('#settings summary').click()
         page.get_by_label('Налог, % от цены').fill('40')
         assert not page.evaluate('calc(D.rows[0]).pass')
-        for name in ('Проверить', 'Мои товары', 'Изменения цен', 'Состояние сбора'):
+        for name in ('Проверить', 'Мои товары', 'Поставщики', 'Изменения цен', 'Состояние сбора', 'Куда заходить'):
             page.get_by_role('tab', name=name).click()
         page.get_by_role('button', name='Вернуть исходные').click()
         page.get_by_role('tab', name='Что продавать').click()
@@ -319,3 +325,57 @@ def test_changes_between_days(db):
     store.snapshot(db, '2026-12-02', 0)
     assert calc.changes(db, {'1': 'Game'}) == [['GGsel', 'Game', 'RU', 100, 80]]
     assert json.dumps(calc.sources(db))
+
+
+def test_suppliers_side_by_side(db):
+    names = {'1': 'A', '2': 'B', '3': 'C'}
+    store.save_cost(db, 'SkyZiro', [(a, 's', names[a], True, {'RU': 10, 'KZ': 20}) for a in names], NOW)
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'A', True, {'WW': 9}), ('2', 'g', 'B', True, {'WW': 11, 'KZ': None})], NOW)
+    got = {x['region']: x for x in calc.compare(db, names)}
+    assert (got['RU']['common'], got['RU']['wins'], got['RU']['doubt']) == (2, {'G-Engine': 1, 'SkyZiro': 1}, 0)
+    # Closed for the second supplier, and a worldwide price far below the local one is doubtful.
+    assert got['KZ'] == dict(region='KZ', common=1, wins={'G-Engine': 1}, leader='G-Engine', doubt=1, gap=55)
+    assert 'TR' not in got
+
+
+def test_supplier_price_moves(db):
+    cost(db, now=NOW - 3 * 86400, RU=10, KZ=10)
+    assert calc.cost_changes(db, {'1': 'Example Game'}) == []
+    cost(db, now=NOW - 3600, RU=9, KZ=5)
+    assert calc.cost_changes(db, {'1': 'Example Game'}) == [['SkyZiro', 'Example Game', 'KZ', 10, 5, round(NOW - 3600)]]
+    assert calc.cost_changes(db, {'1': 'Example Game'}, NOW + 3 * 86400) == []
+
+
+def test_open_page_notices_new_prices(db, tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    cost(db, RU=10)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    build.write(db, data(), tmp_path / 'index.html')
+    version, loads = ['1'], []
+
+    def answer(route):
+        if route.request.url.endswith('page.bin'):
+            return route.fulfill(headers={'etag': version[0]})
+        loads.append(1)
+        route.fulfill(content_type='text/html', body=(tmp_path / 'index.html').read_text('utf8'))
+
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        page.route('https://page.test/**', answer)
+        page.goto('https://page.test/')
+        page.wait_for_load_state('networkidle')
+        back = "document.dispatchEvent(new Event('visibilitychange'))"
+        page.evaluate(back)
+        page.wait_for_timeout(200)
+        assert page.get_by_text('Появились свежие цены').count() == 0
+        version[0] = '2'
+        page.evaluate(back)
+        page.get_by_text('Появились свежие цены').wait_for(timeout=3000)
+        assert len(loads) == 1
+        # The password is remembered on this device: the page opens the new prices itself.
+        page.evaluate("localStorage.setItem('page-password', 'x')")
+        with page.expect_navigation():
+            page.evaluate(back)
+        assert len(loads) == 2
+        browser.close()

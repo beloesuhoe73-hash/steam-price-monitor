@@ -12,7 +12,8 @@ TEMPLATE = Path(__file__).with_name('template.html')
 def payload(db, data, problems, now=None):
     out = calc.collect(db, data.names, data.mine, data.top, now)
     out.update(built=round(now or time.time()), problems=problems, fees=calc.FEES, costs=calc.COSTS, health=calc.sources(db, now),
-               changes=calc.changes(db, data.names),
+               changes=calc.changes(db, data.names), compare=calc.compare(db, data.names, now),
+               cost_changes=calc.cost_changes(db, data.names, now),
                listings=[[r['ggsel'], r['appid'], r['game'], '' if base_edition(r['game'], r['edition'] or r['game']) else r['edition']]
                          for r in data.listings],
                cost=calc.main_costs(db, data.mine, data.names))

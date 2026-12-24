@@ -184,6 +184,46 @@ def test_playerok_queue_starts_again_once_and_keeps_prices(db):
     assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 1
 
 
+class FakeBrowser:
+    """Stands for playwright, its browser and its page."""
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __getattr__(self, name):
+        return self if name == 'chromium' else lambda *a, **k: self
+
+
+@pytest.mark.parametrize('bad, expected', [(None, (30, 30, 0)), (Failed, None), (Blocked, None)])
+def test_playerok_tabs_share_one_queue(db, monkeypatch, bad, expected):
+    d = data(**{str(i): f'Game {i}' for i in range(30)})
+    run.seed(db, d)
+    monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
+    monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: 'x/keys')
+    seen = []
+
+    def check(site, app, name, section):
+        seen.append(app)
+        time.sleep(.002)
+        if bad:
+            raise bad('x')
+        return [dict(lot='l' + app, app=app, region='RU', price=100, seller='s', url='', title=name)]
+    monkeypatch.setattr(run.playerok, 'check', check)
+    a = args(playerok=100, playerok_minutes=1, playerok_tabs=2)
+    if bad is Failed:
+        with pytest.raises(Failed):
+            run.run_playerok(db, d, a)
+        assert len(seen) <= 10
+    elif bad is Blocked:
+        assert run.run_playerok(db, d, a)[3] == run.REFUSED and len(seen) <= 2
+    else:
+        assert run.run_playerok(db, d, a) == expected
+        assert sorted(seen) == sorted(d.names) and len(store.get(db, 'Playerok:sections')) == 30
+        assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 30
+
+
 def test_refusal_keeps_what_was_collected(db, monkeypatch):
     d = data()
     d.ggsel = {'5': '1', '6': '1'}

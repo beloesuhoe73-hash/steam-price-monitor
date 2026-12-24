@@ -10,6 +10,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -145,7 +146,7 @@ def run_supplier(name):
 
 
 def run_ggsel(db, data, args):
-    todo = store.due(db, 'GGsel', data.hot, args.ggsel, (1.9, 12, 72))
+    todo = store.due(db, 'GGsel', data.hot, args.ggsel, (.9, 12, 72))
     checked = priced = failed = streak = 0
     stop = time.monotonic() + args.minutes * 60
 
@@ -225,41 +226,56 @@ def run_playerok(db, data, args):
     from playwright.sync_api import sync_playwright
     # First the games people already sell elsewhere, then the rest of the catalogue.
     wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
-    todo = store.due(db, 'Playerok', wanted, args.playerok, (48, 120, 14 * 24))
+    todo = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24))
     # The time limit may cut the list short: a mixed order lets both groups move.
     random.shuffle(todo)
     sections = store.get(db, 'Playerok:sections', {})
-    checked = priced = failed = streak = 0
+    path = db.execute('PRAGMA database_list').fetchone()[2]
     stop = time.monotonic() + args.playerok_minutes * 60
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chrome')
-        site = playerok.Site(browser.new_page(locale='ru-RU'))
+    queue, lock, halt = iter(todo), threading.Lock(), threading.Event()
+
+    def tab():
+        """One browser window with its own database connection."""
+        own = store.connect(path)
+        checked = priced = failed = streak = 0
         try:
-            for _, app in todo:
-                if time.monotonic() > stop:
-                    break
-                try:
-                    if sections.get(app, ['', 0])[1] < time.time() - 30 * 86400:
-                        sections[app] = [site.section(data.names[app]), time.time()]
-                        store.put(db, 'Playerok:sections', sections)
-                    rows = playerok.check(site, app, data.names[app], sections.get(app, [''])[0])
-                except Blocked:
-                    return checked, priced, failed, REFUSED
-                except Failed:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel='chrome')
+                site = playerok.Site(browser.new_page(locale='ru-RU'))
+                while time.monotonic() < stop and not halt.is_set():
+                    with lock:
+                        _, app = next(queue, (None, None))
+                    if app is None:
+                        break
+                    try:
+                        if sections.get(app, ['', 0])[1] < time.time() - 30 * 86400:
+                            sections[app] = [site.section(data.names[app]), time.time()]
+                        rows = playerok.check(site, app, data.names[app], sections[app][0])
+                    except Blocked:
+                        halt.set()
+                        return checked, priced, failed, REFUSED
+                    except Failed:
+                        checked, failed, streak = checked + 1, failed + 1, streak + 1
+                        store.finish_target(own, 'Playerok', app, app, 'error', False)
+                        if streak >= 5:
+                            halt.set()
+                            raise Failed('many errors in a row') from None
+                        continue
+                    streak = 0
                     checked += 1
-                    failed, streak = failed + 1, streak + 1
-                    store.finish_target(db, 'Playerok', app, app, 'error', False)
-                    if streak >= 5:
-                        raise Failed('many errors in a row') from None
-                    continue
-                streak = 0
-                checked += 1
-                priced += bool(rows)
-                store.replace_offers(db, 'Playerok', 'app=?', (app,), rows)
-                store.finish_target(db, 'Playerok', app, app, 'priced' if rows else 'nothing suitable', True)
+                    priced += bool(rows)
+                    store.replace_offers(own, 'Playerok', 'app=?', (app,), rows)
+                    store.finish_target(own, 'Playerok', app, app, 'priced' if rows else 'nothing suitable', True)
+                browser.close()
+            return checked, priced, failed
         finally:
-            browser.close()
-    return checked, priced, failed
+            own.close()
+    with ThreadPoolExecutor(args.playerok_tabs) as pool:
+        jobs = [pool.submit(tab) for _ in range(args.playerok_tabs)]
+    store.put(db, 'Playerok:sections', sections)
+    results = [x.result() for x in jobs]
+    total = tuple(sum(r[i] for r in results) for i in range(3))
+    return (*total, REFUSED) if halt.is_set() else total
 
 
 def health(db):
@@ -302,8 +318,9 @@ def main():
     ap.add_argument('--ggsel', type=int, default=900)
     ap.add_argument('--funpay', type=int, default=60)
     ap.add_argument('--funpay-pause', type=float, default=6, help='seconds between pages: the site asks to go slowly')
-    ap.add_argument('--playerok', type=int, default=200)
-    ap.add_argument('--playerok-minutes', type=float, default=15)
+    ap.add_argument('--playerok', type=int, default=600)
+    ap.add_argument('--playerok-minutes', type=float, default=25)
+    ap.add_argument('--playerok-tabs', type=int, default=2)
     ap.add_argument('--minutes', type=float, default=12, help='time limit of one source')
     args = ap.parse_args()
     data = Data(args.data)
@@ -315,15 +332,16 @@ def main():
             'Playerok': run_playerok, 'reference': run_reference}
     only = set(filter(None, args.only.split(',')))
     broken = []
-    for name, job in jobs.items():
+
+    def work(name, db):
         if only and name not in only:
-            continue
+            return
         if paused(db, name):
             print(name, 'paused')
-            continue
+            return
         began = time.monotonic()
         try:
-            result = job(db, data, args)
+            result = jobs[name](db, data, args)
         except Blocked:
             result = 0, 0, 0, REFUSED
         except Exception as e:      # one source must not stop the others
@@ -331,15 +349,29 @@ def main():
             note = str(e) if isinstance(e, Failed) else type(e).__name__
             store.log_run(db, name, 0, 0, 1, note)
             print(name, 'failed:', note)
-            continue
+            return
         if result is None:
             print(name, 'skipped')
-            continue
+            return
         store.log_run(db, name, *result)
         if len(result) > 3:
             pause(db, name)
         print(name, 'checked %d, with prices %d, errors %d' % result[:3], f'{time.monotonic() - began:.0f}s',
               'refused by the site, pause for an hour' if len(result) > 3 else '', flush=True)
+
+    def slow():
+        own = store.connect(state / 'monitor.sqlite')
+        try:
+            work('Playerok', own)
+        finally:
+            own.close()
+    # Playerok needs a browser and is the slowest one: it runs next to the other sources.
+    with ThreadPoolExecutor(1) as pool:
+        side = pool.submit(slow)
+        for name in jobs:
+            if name != 'Playerok':
+                work(name, db)
+    side.result()
     store.snapshot(db, datetime.now(MSK).strftime('%Y-%m-%d'), time.time() - 24 * 3600)
     problems, red = health(db)
     build.write(db, data, state / 'index.html', problems)

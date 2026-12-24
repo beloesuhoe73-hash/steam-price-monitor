@@ -265,6 +265,12 @@ def test_page_profit_and_safety(db, tmp_path):
         page.get_by_role('tab', name='Что продавать').click()
         page.get_by_role('button', name='Таблица').click()
         assert page.locator('tbody tr').count() == 1
+        page.locator('[data-sort=buy]').click()
+        assert page.locator('th[aria-sort=ascending]').inner_text().startswith('Закупка')
+        page.get_by_label('Прибыль от, ₽').fill('100000')
+        assert page.locator('tbody tr').count() == 0
+        page.get_by_role('button', name='Сбросить фильтры').click()
+        assert page.locator('tbody tr').count() == 1
         assert not errors and page.evaluate('window.hacked') is None
         browser.close()
 

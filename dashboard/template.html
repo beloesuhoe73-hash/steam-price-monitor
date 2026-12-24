@@ -39,6 +39,8 @@ nav button[aria-selected=true],.seg button[aria-pressed=true]{background:var(--a
 .bar>div{display:flex;align-items:center;gap:8px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}.bar i{display:block;height:14px;border-radius:0 4px 4px 0;background:var(--buy);min-width:2px}.bar i.net{background:var(--net)}
 .two .panel:last-child{--label:74px}.src{--label:142px}@media(max-width:640px){.bar{--label:120px}}
 .tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px}.tools input[type=search]{flex:1 1 200px}.tools label{display:flex;gap:6px;align-items:center;font-size:14px}
+.limits{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:0 0 14px}.limits label{display:grid;gap:3px;font-size:12.5px;color:var(--soft)}.limits input{width:128px;color:var(--ink)}.limits select{color:var(--ink)}
+th button{all:unset;cursor:pointer;color:inherit;font:inherit}th button:hover{color:var(--ink)}th button:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}th[aria-sort$=ending]{color:var(--ink)}
 .seg{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:12px;background:var(--card)}.seg button{border:0;background:none;padding:5px 12px}
 .legend{display:flex;gap:16px;flex-wrap:wrap;margin:10px 2px;font-size:13px;color:var(--soft)}.legend i,.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
@@ -66,7 +68,7 @@ details{padding:13px 17px;margin:18px 0}summary{cursor:pointer;font-weight:600}
 .empty{padding:34px;text-align:center;color:var(--soft)}.more{margin:16px auto;display:block}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--page);padding:6px 10px;border-radius:8px;font-size:13px;max-width:280px}
 @media(max-width:820px){.two{grid-template-columns:1fr}.chips{margin-left:0;width:100%}}
-@media(max-width:640px){main{padding:14px 12px 40px}th,td{padding:8px 9px}.tools select{flex:1 1 140px}.kpis{grid-template-columns:1fr 1fr}.kpi b{font-size:23px}.kpi.main b{font-size:29px}}
+@media(max-width:640px){.limits{display:grid;grid-template-columns:1fr 1fr}.limits input,.limits select{width:100%}main{padding:14px 12px 40px}th,td{padding:8px 9px}.tools select{flex:1 1 140px}.kpis{grid-template-columns:1fr 1fr}.kpi b{font-size:23px}.kpi.main b{font-size:29px}}
 @media(prefers-reduced-motion:reduce){.item{transition:none}.item:hover{transform:none}}
 </style>
 </head>
@@ -119,10 +121,15 @@ function calc(r){
 
 /* ---- pieces ---- */
 const TRUST={good:['good','✓ надёжно'],fair:['warn','≈ средне'],check:['bad','! проверить']};
-const F={q:'',site:'',region:'near',sort:'score',mine:false,sale:false};
+const F={q:'',site:'',region:'near',mine:false,sale:false,trust:'',sort:'net',up:false,net:'',margin:'',day:'',buy:''};
+const KEEP=['trust','sort','up','net','margin','day','buy'];
+/* key: [name in the list, value, ascending first] */
+const SORT={net:['Прибыль, ₽',r=>r.net],margin:['Прибыль, %',r=>r.margin],score:['Прибыль × спрос',r=>r.score],day:['Спрос',r=>r.g.day],room:['Запас до минимума',r=>r.target-r.floor],trust:['Надёжность',r=>({good:2,fair:1,check:0})[r.trust]],buy:['Закупка',r=>r.buy,true],target:['Ваша цена',r=>r.target],floor:['Не дешевле',r=>r.floor,true],markup:['Мин. наценка',r=>r.markup,true],name:['Название',r=>r.g.name,true]};
+try{const p=JSON.parse(load('elcom-filter')||'null');if(p)for(const k of KEEP)if(typeof p[k]===typeof F[k])F[k]=p[k];if(!SORT[F.sort])F.sort='net'}catch{}
+const order=list=>{const v=SORT[F.sort][1],s=F.up?1:-1;return list.sort((a,b)=>{const x=v(a),y=v(b);return (typeof x==='string'?x.localeCompare(y,'ru'):x-y)*s||b.net-a.net})};
 let tab='sell',shown=60,cards=load('elcom-view')!=='table';
 const TABS={sell:'Что продавать',check:'Проверить',mine:'Мои товары',moves:'Изменения цен',state:'Состояние сбора'};
-const table=(heads,rows)=>el('div',{class:'wrap',tabIndex:0},el('table',{},el('thead',{},el('tr',{},...heads.map(h=>el('th',{class:h[1]||'',title:h[2]||''},h[0])))),el('tbody',{},...rows)));
+const table=(heads,rows)=>el('div',{class:'wrap',tabIndex:0},el('table',{},el('thead',{},el('tr',{},...heads.map(h=>h[3]?el('th',{class:h[1]||'',title:h[2]||'','aria-sort':F.sort===h[3]?(F.up?'ascending':'descending'):'none'},el('button',{type:'button','data-sort':h[3],onclick:()=>h[4](h[3])},h[0],el('span',{'aria-hidden':'true'},F.sort===h[3]?(F.up?' ▲':' ▼'):' ↕'))):el('th',{class:h[1]||'',title:h[2]||''},h[0])))),el('tbody',{},...rows)));
 const td=(main,sub,cls='')=>el('td',{class:cls},main??'—',sub?el('small',{},sub):null);
 const kpi=(v,t,main)=>el('div',{class:'kpi'+(main?' main':'')},el('b',{},v),el('span',{},t));
 const empty=t=>el('div',{class:'wrap empty'},t);
@@ -168,7 +175,7 @@ function card(r){
         el('dt',{},'Спрос на GGsel'),el('dd',{},r.g.day?r.g.day.toLocaleString('ru-RU',{maximumFractionDigits:1})+' в день':'нет данных')),
       el('div',{class:'foot'},el('span',{class:'tag '+TRUST[r.trust][0]},TRUST[r.trust][1]),' '+r.why,...warn.map(w=>el('div',{class:'warn'},w)),el('div',{},'Цена проверена '+ago(r.seen)))));
 }
-const sellTable=list=>table([['Игра'],['Закупка'],['Ваша цена'],['Чистая прибыль'],['Куда уходят деньги','l'],['Не дешевле','','Минимальная цена, при которой цель ещё выполняется'],['Мин. наценка','','К закупке по курсу ЦБ'],['Спрос на GGsel','','Продаж в день у найденных карточек игры'],['Надёжность','l']],list.map(r=>el('tr',{},
+const sellTable=(list,by)=>table([['Игра','','','name',by],['Закупка','','','buy',by],['Ваша цена','','','target',by],['Чистая прибыль','','','net',by],['Куда уходят деньги','l'],['Не дешевле','','Минимальная цена, при которой цель ещё выполняется','floor',by],['Мин. наценка','','К закупке по курсу ЦБ','markup',by],['Спрос на GGsel','','Продаж в день у найденных карточек игры','day',by],['Надёжность','l','','trust',by]],list.map(r=>el('tr',{},
   named(r.app,r.g.name,`${r.site} · ${REG[r.region]}${r.g.top?' · топ Steam №'+r.g.top:''}${r.g.mine?' · ваш товар':''}`,title(r.site,r.g.name,r.section)),
   td(rub(r.buy),el('span',{},`$${r.usd.toFixed(2)} ${r.supplier}`,r.world?el('small',{class:'warn'},'весь мир, страна не подтверждена'):null,r.second?el('small',{},`${r.second[0]}: $${r.second[1].toFixed(2)}`):null)),
   td(rub(r.target),el('span',{},'у ',link(r.url,r.seller),' ',rub(r.price),r.next?', следующий '+rub(r.next):'')),
@@ -179,13 +186,16 @@ const sellTable=list=>table([['Игра'],['Закупка'],['Ваша цена
 function market(kind){
   const all=D.rows.map(calc).filter(r=>r.pass&&(kind==='check')===(r.trust==='check'));
   const regions=[...new Set(D.rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
-  const box=el('div'),top=el('div'),out=el('div'),again=()=>{shown=60;fill()};
+  const box=el('div'),top=el('div'),out=el('div'),again=()=>{shown=60;save('elcom-filter',JSON.stringify(Object.fromEntries(KEEP.map(k=>[k,F[k]]))));fill()};
+  const by=key=>{F.up=F.sort===key?!F.up:!!SORT[key][2];F.sort=key;sorter.value=key;again();out.querySelector(`[data-sort=${key}]`)?.focus()};
+  const limit=(key,text)=>el('label',{},text,el('input',{type:'number',min:0,step:'any',inputMode:'decimal',placeholder:'не важно',value:F[key],oninput:e=>{F[key]=e.target.value;again()}}));
+  const pass=r=>['net','margin','day'].every(k=>F[k]===''||(k==='day'?r.g.day:r[k])>=Number(F[k]))&&(F.buy===''||r.buy<=Number(F.buy))&&(!F.trust||kind==='check'||r.trust===F.trust);
   const select=(key,label,list)=>{const s=el('select',{'aria-label':label,onchange:e=>{F[key]=e.target.value;again()}},...list.map(([v,t])=>el('option',{value:v},t)));s.value=F[key];return s};
   const flag=(key,text)=>el('label',{},el('input',{type:'checkbox',checked:F[key],onchange:e=>{F[key]=e.target.checked;again()}}),text);
   const views=[['Карточки',true],['Таблица',false]].map(([t,v])=>el('button',{type:'button','aria-pressed':String(cards===v),onclick:()=>{cards=v;save('elcom-view',v?'cards':'table');views.forEach((b,i)=>b.setAttribute('aria-pressed',String(cards===(i===0))));fill()}},t));
   function fill(){
-    const q=F.q.trim().toLowerCase(),by={score:r=>r.score,net:r=>r.net,margin:r=>r.margin,day:r=>r.g.day,room:r=>r.target-r.floor}[F.sort];
-    const list=all.filter(r=>(!q||r.g.name.toLowerCase().includes(q)||r.app===q)&&(!F.site||r.site===F.site)&&(F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region))&&(!F.mine||r.g.mine)&&(!F.sale||!r.sale)).sort((a,b)=>by(b)-by(a)||b.net-a.net);
+    const q=F.q.trim().toLowerCase();
+    const list=order(all.filter(r=>(!q||r.g.name.toLowerCase().includes(q)||r.app===q)&&(!F.site||r.site===F.site)&&(F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region))&&(!F.mine||r.g.mine)&&(!F.sale||!r.sale)&&pass(r)));
     top.replaceChildren();out.replaceChildren();
     if(kind==='sell'){
       const best=[...list].sort((a,b)=>b.net-a.net),sites=Object.keys(D.fees).map(s=>[s,list.filter(r=>r.site===s).length]);
@@ -194,14 +204,19 @@ function market(kind){
         el('div',{class:'panel'},el('h2',{},'Самая большая прибыль с одной продажи'),...bars(best.slice(0,8).map(r=>[r.g.name,r.net,rub(r.net),`${r.g.name}, ${r.site}, ${REG[r.region]}: прибыль ${rub(r.net)} при цене ${rub(r.target)}`]),'net')),
         el('div',{class:'panel'},el('h2',{},'Позиций на площадках'),...bars(sites.map(([s,n])=>[s,n,String(n)])),el('p',{class:'soft'},`Всего проверено ${D.rows.length.toLocaleString('ru-RU')} пар «игра и страна» на площадках.`))));
     }
-    if(!list.length){out.append(empty('Под эти условия ничего не подходит. Смените страну или уменьшите цель в настройках внизу.'));return}
+    if(!list.length){out.append(empty('Под эти условия ничего не подходит. Сбросьте фильтры, смените страну или уменьшите цель в настройках внизу.'));return}
     if(cards)out.append(legend([['var(--buy)','Закупка'],['var(--fee)','Комиссии'],['var(--none)','Резерв на возвраты'],['var(--net)','Ваша прибыль']]),el('div',{class:'cards'},...list.slice(0,shown).map(card)));
-    else out.append(sellTable(list.slice(0,shown)));
+    else out.append(sellTable(list.slice(0,shown),by));
     if(list.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=120;fill()}},`Показать ещё (осталось ${list.length-shown})`));
   }
+  const sorter=select('sort','Порядок',Object.entries(SORT).map(([k,v])=>[k,'Порядок: '+v[0]]));
+  sorter.onchange=e=>{F.sort=e.target.value;F.up=!!SORT[F.sort][2];again()};
+  const limits=el('div',{class:'limits'},limit('net','Прибыль от, ₽'),limit('margin','Прибыль от, %'),limit('day','Спрос от, в день'),limit('buy','Закупка до, ₽'),
+    kind==='sell'?el('label',{},'Надёжность',select('trust','Надёжность',[['','любая'],['good','только надёжно'],['fair','только средне']])):null,
+    el('button',{type:'button',onclick:()=>{Object.assign(F,{q:'',site:'',region:'near',mine:false,sale:false,trust:'',net:'',margin:'',day:'',buy:''});again();draw()}},'Сбросить фильтры'));
   const search=el('input',{type:'search',placeholder:'Игра или Steam ID',value:F.q,'aria-label':'Поиск',oninput:e=>{F.q=e.target.value;again()}});
   box.append(el('p',{class:'soft'},kind==='sell'?'Позиции, которые проходят вашу цель по прибыли, с подтверждённой ценой конкурента. Цена продажи на 1 ₽ ниже самого дешёвого конкурента.':'Прибыль на бумаге есть, но верить ей рано. Откройте карточку и проверьте сами, прежде чем выставлять.'),top,
-    el('div',{class:'tools'},search,select('site','Площадка',[['','Все площадки'],...Object.keys(D.fees).map(s=>[s,s])]),select('region','Страна',[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])]),select('sort','Порядок',[['score','Сначала прибыль × спрос'],['net','Прибыль, ₽'],['margin','Прибыль, %'],['room','Запас до минимума'],['day','Спрос']]),flag('mine','только мои'),flag('sale','без распродаж'),el('div',{class:'seg'},...views)),out);
+    el('div',{class:'tools'},search,select('site','Площадка',[['','Все площадки'],...Object.keys(D.fees).map(s=>[s,s])]),select('region','Страна',[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])]),sorter,flag('mine','только мои'),flag('sale','без распродаж'),el('div',{class:'seg'},...views)),limits,out);
   fill();return box;
 }
 function mine(){

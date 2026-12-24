@@ -5,12 +5,17 @@
 and listing it in SUPPLIERS with the environment variable that holds its key.
 Keys are only read here and only with GET requests: nothing can be bought.
 """
+import json
+import os
 import time
 from urllib.parse import urlencode
 
 from .web import Failed, fetch_json
 
 SKYZIRO = 'https://skyziro.com/api/v1/steam-gifts/catalog'
+GENGINE = 'https://api.g-engine.net/v2.1/gifts/apps'
+# One closed country closes the whole group: a buyer from it could take the lot.
+GROUPS = {'CIS': {'AM', 'AZ', 'GE', 'KG', 'MD', 'TJ', 'TM', 'UZ'}, 'EU': {'AT', 'BE', 'DE', 'ES', 'FR', 'IT', 'NL'}}
 
 
 def skyziro(key, since=None, regions=None):
@@ -39,4 +44,38 @@ def skyziro(key, since=None, regions=None):
         time.sleep(.6)
 
 
-SUPPLIERS = {'SkyZiro': (skyziro, 'SKYZIRO_KEY')}
+def gengine(key, since=None):
+    """One worldwide price per edition and a list of closed countries. The whole catalogue every time.
+
+    The key works only from a known address, so the requests go through a proxy with a permanent one."""
+    proxy = os.environ.get('GENGINE_PROXY')
+    if not proxy:
+        raise Failed('GENGINE_PROXY is not set')
+    seen, offset = set(), 0
+    while True:
+        query = {'limit': 100, 'offset': offset, 'sort': json.dumps([{'field': 'id', 'direction': 'asc'}])}
+        data = fetch_json(GENGINE + '?' + urlencode(query), timeout=60, headers={'X-API-Key': key}, proxy=proxy)
+        items = data.get('items')
+        if not isinstance(items, list) or not isinstance(data.get('total'), int):
+            raise Failed('unexpected reply')
+        rows = []
+        for item in items:
+            seen.add(item['id'])
+            packages = item.get('packages') or []
+            for p in packages:
+                usd = [x['price'] for x in p.get('prices') or [] if x.get('zone') == 'global' and
+                       x.get('currency', '').lower() == 'usd' and x.get('price') and not x.get('is_disabled')]
+                shut = {r['cc'].upper() for x in [item, *(p.get('apps') or [])] for r in x.get('excluded_regions') or []}
+                shut |= {group for group, countries in GROUPS.items() if shut & countries}
+                rows.append((str(item['id']), str(p['id']), p['name'], len(packages) == 1 or p['name'] == item['name'],
+                             {'WW': min(usd), **dict.fromkeys(sorted(shut))} if usd else {}))
+        yield rows, None, []
+        offset += 100
+        if offset >= data['total'] or not items:
+            break
+        time.sleep(.6)
+    if len(seen) < data['total'] * .98:
+        raise Failed('catalogue is not complete')
+
+
+SUPPLIERS = {'SkyZiro': (skyziro, 'SKYZIRO_KEY'), 'G-Engine': (gengine, 'GENGINE_KEY')}

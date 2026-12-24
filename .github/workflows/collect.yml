@@ -54,6 +54,8 @@ jobs:
         env:
           ONLY: ${{ inputs.page_only && 'nothing' || '' }}
           SKYZIRO_KEY: ${{ secrets.SKYZIRO_KEY }}
+          GENGINE_KEY: ${{ secrets.GENGINE_KEY }}
+          GENGINE_PROXY: ${{ secrets.GENGINE_PROXY }}
         run: |
           export CODE_DATE=$(git log -1 --format=%ct)
           python -u run.py --data ../private/data --state ../state --only "$ONLY"

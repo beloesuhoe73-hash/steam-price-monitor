@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 import run
-from collectors.suppliers import skyziro
-from collectors.web import Blocked, Failed
+from collectors.suppliers import gengine, skyziro
+from collectors.web import Blocked, Failed, proxy_url
 from core import calc, store
 from dashboard import build
 
@@ -214,6 +214,43 @@ def test_supplier_pages(monkeypatch):
     monkeypatch.setattr('collectors.suppliers.time.sleep', lambda s: None)
     pages = list(skyziro('secret'))
     assert pages[0] == ([('1', '5', 'Game', True, {'RU': 2.5})], 'now', ['9']) and pages[1][0] == []
+
+
+def gengine_item(app, name='Game', price=9, closed=(), **more):
+    return {'id': app, 'name': name, 'type': 'game', 'excluded_regions': [{'cc': c, 'name': c, 'flag_url': ''} for c in closed],
+            'packages': [{'id': app * 10, 'name': name, 'apps': [],
+                          'prices': [{'zone': 'global', 'currency': 'usd', 'price': price}] if price else []}], **more}
+
+
+def test_gengine_pages(monkeypatch):
+    def reply(url, **kw):
+        assert kw['headers'] == {'X-API-Key': 'secret'} and kw['proxy'] == 'h:1:u:p' and 'secret' not in url
+        items = [[gengine_item(1, closed=['RU', 'BY']), gengine_item(2, price=None)], [gengine_item(3, closed=['KG'])]]
+        items = items[int(re.search(r'offset=(\d+)', url)[1]) // 100]
+        items[0]['packages'].append({'id': 5, 'name': 'Game Upgrade', 'prices': [{'zone': 'global', 'currency': 'usd', 'price': 1}]})
+        return {'total': 103, 'items': items + [gengine_item(100 + i) for i in range(98 if len(items) == 2 else 2)]}
+    monkeypatch.setattr('collectors.suppliers.fetch_json', reply)
+    monkeypatch.setattr('collectors.suppliers.time.sleep', lambda s: None)
+    with pytest.raises(Failed):
+        list(gengine('secret'))
+    monkeypatch.setenv('GENGINE_PROXY', 'h:1:u:p')
+    first, second = [rows for rows, _, _ in gengine('secret')]
+    assert first[:3] == [('1', '10', 'Game', True, {'WW': 9, 'BY': None, 'RU': None}),
+                         ('1', '5', 'Game Upgrade', False, {'WW': 1, 'BY': None, 'RU': None}), ('2', '20', 'Game', True, {})]
+    assert second[0] == ('3', '30', 'Game', True, {'WW': 9, 'CIS': None, 'KG': None})
+
+
+def test_gengine_incomplete_catalogue(monkeypatch):
+    monkeypatch.setenv('GENGINE_PROXY', 'h:1')
+    monkeypatch.setattr('collectors.suppliers.fetch_json', lambda url, **kw: {'total': 90, 'items': [gengine_item(1)]})
+    with pytest.raises(Failed):
+        list(gengine('secret'))
+
+
+def test_proxy_address():
+    assert proxy_url(' 1.2.3.4:80:me:p@s:/s\n') == 'http://me:p%40s%3A%2Fs@1.2.3.4:80'
+    assert proxy_url('1.2.3.4:80') == 'http://1.2.3.4:80'
+    assert proxy_url('http://me:x@1.2.3.4:80') == 'http://me:x@1.2.3.4:80'
 
 
 def test_supplier_replaces_the_archive(db, monkeypatch):

@@ -3,7 +3,8 @@ import gzip
 import json
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import quote
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
 
@@ -16,14 +17,25 @@ class Failed(Exception):
     """Temporary failure: keep the previous data."""
 
 
-def fetch(url, headers=None, data=None, timeout=30, tries=3):
+def proxy_url(text):
+    """Proxy sellers write the address as host:port:user:password or user:password@host:port."""
+    text = text.strip().removeprefix('http://')
+    parts = text.split(':', 3)
+    if len(parts) == 4 and parts[1].isdigit():
+        host, port, user, password = parts
+        text = f'{quote(user, safe="")}:{quote(password, safe="")}@{host}:{port}'
+    return 'http://' + text
+
+
+def fetch(url, headers=None, data=None, timeout=30, tries=3, proxy=None):
     body = json.dumps(data).encode() if data is not None else None
     head = {'Accept-Encoding': 'gzip', 'User-Agent': 'PriceMonitor/2.0', **(headers or {})}
     if body:
         head['Content-Type'] = 'application/json'
+    get = build_opener(ProxyHandler({'https': proxy_url(proxy)})).open if proxy else urlopen
     for attempt in range(tries):
         try:
-            with urlopen(Request(url, data=body, headers=head), timeout=timeout) as r:
+            with get(Request(url, data=body, headers=head), timeout=timeout) as r:
                 raw = r.read()
                 return gzip.decompress(raw) if r.headers.get('Content-Encoding') == 'gzip' else raw
         except HTTPError as e:

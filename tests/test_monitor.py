@@ -250,6 +250,12 @@ def test_page_profit_and_safety(db, tmp_path):
         # 1299 * (1 - 7.7%) * (1 - 0.1%) - reserve 2% - 10 * 80 * 1.02
         assert got['net'] == pytest.approx(1299 * (.923 * .999 - .02) - 816)
         assert got['floor'] == pytest.approx(max((816 + 20) / .902077, 816 / .802077)) and got['pass']
+        # Every ruble of the price is explained, and the name opens the lots of the marketplace.
+        assert page.evaluate('costs(calc(D.rows[0])).reduce((s,x)=>s+x[2],0)') == pytest.approx(1299 - got['net'])
+        assert [x[0] for x in page.evaluate('costs(calc(D.rows[0]))')] == [
+            'Закупка', 'Комиссия GGsel', 'Платёжный сервис', 'Вывод денег', 'Резерв на возвраты']
+        assert page.evaluate("results('GGsel','SPORE™ - A&B')") == 'https://ggsel.net/search/SPORE%20%2D%20A%26B'
+        assert page.evaluate("results('FunPay','Rust','1053')") == 'https://funpay.com/lots/1053/'
         page.locator('#settings summary').click()
         page.get_by_label('Налог, % от цены').fill('40')
         assert not page.evaluate('calc(D.rows[0]).pass')

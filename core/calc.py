@@ -11,7 +11,7 @@ from .text import REGIONS, base_edition
 # GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro, and 0.1% for a payout in crypto
 # (the owner's figure). The others are estimates to confirm.
 FEES = {
-    'GGsel': {'market': 7.7, 'payout': 0.1, 'markup': False},
+    'GGsel': {'market': 7.7, 'payout': 0.1, 'markup': False, 'parts': [['Комиссия GGsel', 5.0], ['Платёжный сервис', 2.7]]},
     'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False},
     'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True},      # the buyer pays the fee on top
 }
@@ -54,7 +54,7 @@ def collect(db, names, mine=(), top=None, now=None):
             'SELECT site, lot, app, region, price, seller, url, sales, listed, seen FROM offers'):
         if now - seen > FRESH[site] * 3600:
             continue
-        offers[app, region][site].append((price / 100, seller, url, seen))
+        offers[app, region][site].append((price / 100, seller, url, seen, lot))
         if site == 'GGsel' and sales and lot not in seen_lot:
             seen_lot.add(lot)
             per_day[app] += recent.get(lot, _average(sales, listed, now))
@@ -81,7 +81,7 @@ def collect(db, names, mine=(), top=None, now=None):
         for site, lots in sites.items():
             lots.sort()
             sellers = {}
-            for value, seller, url, seen in lots:
+            for value, seller, *_ in lots:
                 sellers.setdefault(seller.casefold(), value)
             best[site] = (lots[0], sorted(sellers.values()))
         for site, (first, ladder) in best.items():
@@ -99,7 +99,8 @@ def collect(db, names, mine=(), top=None, now=None):
                 second=[prices[1][1], round(prices[1][0], 2)] if len(prices) > 1 else None,
                 price=first[0], seller=first[1], url=first[2], seen=round(first[3]), sellers=len(ladder),
                 next=ladder[1] if len(ladder) > 1 else None, other=min(others) if others else None,
-                steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why))
+                steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why,
+                section=first[4].split(':')[0] if site == 'FunPay' else None))
     apps = {r['app'] for r in rows}
     games = {a: dict(name=names[a], day=round(per_day.get(a, 0), 2), top=top.get(a), mine=a in mine) for a in apps}
     return dict(rate=usd, games=games, rows=rows)

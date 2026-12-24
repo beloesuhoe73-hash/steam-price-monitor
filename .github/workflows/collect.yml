@@ -1,6 +1,11 @@
 name: Collect
 on:
   workflow_dispatch:
+    inputs:
+      page_only:
+        description: Publish the saved page again without collecting
+        type: boolean
+        default: false
   schedule:
     - cron: '23 */2 * * *'
 permissions:
@@ -33,6 +38,8 @@ jobs:
       - run: pip install -q -r code/requirements.txt
       - name: Restore the database
         working-directory: private
+        env:
+          PAGE_ONLY: ${{ inputs.page_only }}
         run: |
           set -eu
           mkdir -p ../state
@@ -41,10 +48,12 @@ jobs:
           if [ "$code" = 0 ]; then
             git fetch -q --depth 1 origin state
             git show FETCH_HEAD:monitor.sqlite.gz | gzip -d > ../state/monitor.sqlite
+            if [ "$PAGE_ONLY" = true ]; then git show FETCH_HEAD:index.html > ../state/index.html; fi
           elif [ "$code" != 2 ]; then
             exit 1
           fi
       - name: Collect prices
+        if: ${{ !inputs.page_only }}
         working-directory: code
         env:
           SKYZIRO_KEY: ${{ secrets.SKYZIRO_KEY }}
@@ -52,7 +61,7 @@ jobs:
           export CODE_DATE=$(git log -1 --format=%ct)
           python -u run.py --data ../private/data --state ../state
       - name: Save the database and the page
-        if: always() && hashFiles('state/index.html') != ''
+        if: always() && !inputs.page_only && hashFiles('state/index.html') != ''
         working-directory: private
         run: |
           set -eu
@@ -70,9 +79,11 @@ jobs:
         id: lock
         if: always() && hashFiles('state/index.html') != ''
         env:
-          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD || secrets.ELCOM }}
         run: |
           set -euo pipefail
+          # A pasted secret may carry a space or a line break at its ends.
+          DASHBOARD_PASSWORD=$(printf %s "$DASHBOARD_PASSWORD" | tr -d '\r\n' | sed 's/^ *//; s/ *$//')
           [ -n "$DASHBOARD_PASSWORD" ] || exit 0
           if [ "${#DASHBOARD_PASSWORD}" -lt 16 ]; then echo 'The dashboard password must have at least 16 characters'; exit 1; fi
           mkdir site

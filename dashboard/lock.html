@@ -44,7 +44,7 @@ async function open(password,keep){
   if(keep)stored(password);
   document.open();document.write(html);document.close();
 }
-$('f').onsubmit=e=>{e.preventDefault();open($('p').value,$('k').checked)};
+$('f').onsubmit=e=>{e.preventDefault();open($('p').value.trim(),$('k').checked)};
 const old=stored();if(old)open(old,false);
 })();
 </script>

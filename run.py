@@ -76,6 +76,12 @@ def seed(db, data):
         with db:
             db.execute("UPDATE targets SET tried=0, ok=0, state='new', fails=0 WHERE site='Playerok'")
         store.put(db, 'playerok search', 1)
+    # «СНГ | НЕДОСТУПНО В РФ (И РБ)» was read as an offer for Russia and Belarus.
+    if store.get(db, 'playerok search', 0) < 2:
+        with db:
+            db.execute("""DELETE FROM offers WHERE site='Playerok' AND region IN ('RU', 'BY')
+                AND (title LIKE '%НЕДОСТУПН%' OR title LIKE '%недоступн%')""")
+        store.put(db, 'playerok search', 2)
     # Until the key of a supplier is installed its old prices are shown, clearly marked as an archive.
     have = {s.removesuffix(ARCHIVE) for s, in db.execute('SELECT DISTINCT supplier FROM cost')}
     games = {}

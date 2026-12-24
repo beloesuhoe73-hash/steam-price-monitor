@@ -99,6 +99,8 @@ def test_funpay_section_without_type_and_platform():
     ('Example Game', 'Example Game (без РФ и РБ) | STEAM GIFT 🎁 | Казахстан и СНГ', ['KZ', 'CIS']),
     ('Example Game', '🎁 Example Game | Standard Edition | Steam Gift | Регион: СНГ ⛔ не для РФ', ['CIS']),
     ('Example Game', 'Example Game 🚀Steam подарок💎СНГ(CIS)(🙅‍♂️РФ)💎', ['CIS']),
+    ('Example Game', '🎁STEAM ПОДАРКОМ | Example Game | СНГ | НЕДОСТУПНО В РФ (И РБ)🎁', ['CIS']),
+    ('Example Game', '🎁STEAM ПОДАРКОМ | Example Game | СНГ (НЕДОСТУПНО В РФ И РБ)🎁', ['CIS']),
     ('Dead by Daylight', 'Dead by Daylight💙 STEAM GIFT💙 РФ', ['RU']),
     ('Weird: Definitive Edition', 'Weird: Definitive Edition | STEAM GIFT | Россия', ['RU'])])
 def test_playerok_title(name, title, codes):

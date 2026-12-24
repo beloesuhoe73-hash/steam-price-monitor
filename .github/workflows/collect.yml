@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       page_only:
-        description: Publish the saved page again without collecting
+        description: Build the page again from the saved prices, without collecting
         type: boolean
         default: false
   schedule:
@@ -38,8 +38,6 @@ jobs:
       - run: pip install -q -r code/requirements.txt
       - name: Restore the database
         working-directory: private
-        env:
-          PAGE_ONLY: ${{ inputs.page_only }}
         run: |
           set -eu
           mkdir -p ../state
@@ -48,18 +46,17 @@ jobs:
           if [ "$code" = 0 ]; then
             git fetch -q --depth 1 origin state
             git show FETCH_HEAD:monitor.sqlite.gz | gzip -d > ../state/monitor.sqlite
-            if [ "$PAGE_ONLY" = true ]; then git show FETCH_HEAD:index.html > ../state/index.html; fi
           elif [ "$code" != 2 ]; then
             exit 1
           fi
       - name: Collect prices
-        if: ${{ !inputs.page_only }}
         working-directory: code
         env:
+          ONLY: ${{ inputs.page_only && 'nothing' || '' }}
           SKYZIRO_KEY: ${{ secrets.SKYZIRO_KEY }}
         run: |
           export CODE_DATE=$(git log -1 --format=%ct)
-          python -u run.py --data ../private/data --state ../state
+          python -u run.py --data ../private/data --state ../state --only "$ONLY"
       - name: Save the database and the page
         if: always() && !inputs.page_only && hashFiles('state/index.html') != ''
         working-directory: private

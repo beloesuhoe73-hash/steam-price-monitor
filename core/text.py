@@ -27,7 +27,8 @@ _NAMES.update({
     'укр': 'UA', 'ukraine': 'UA', 'кз': 'KZ', 'казахстан кз': 'KZ', 'kazakhstan': 'KZ',
     'белоруссия': 'BY', 'belarus': 'BY', 'рб': 'BY', 'cis': 'CIS', 'страны снг': 'CIS',
     'tur': 'TR', 'turkey': 'TR', 'usa': 'US', 'страны европы': 'EU', 'europe': 'EU',
-    'uk': 'GB', 'англия': 'GB', 'корея': 'KR', 'argentina': 'AR',
+    'uk': 'GB', 'англия': 'GB', 'корея': 'KR', 'argentina': 'AR', 'евросоюз': 'EU', 'южная африка': 'ZA',
+    'объединенные арабские эмираты': 'AE', 'китайская народная республика': 'CN',
 })
 
 
@@ -63,6 +64,9 @@ def regions(s):
 # Two-letter codes that are also ordinary words («no», «in») are left out: a title is free text.
 _IN_TITLE = {k: v for k, v in _NAMES.items() if len(k) > 2 or k in ('ru', 'рф', 'ру', 'kz', 'кз', 'by', 'рб', 'ua', 'tr')}
 _IN_TITLE.update({'eu': 'EU', 'arg': 'AR', 'россии': 'RU', 'казахстана': 'KZ', 'беларуси': 'BY', 'украины': 'UA', 'турции': 'TR'})
+# «СНГ: Азербайджан, Армения, …»: Steam has one price for them. In a free title such a word may mean one country only.
+_NAMES.update(dict.fromkeys(('азербайджан', 'армения', 'грузия', 'кыргызстан', 'киргизия', 'молдова', 'республика молдова',
+                             'таджикистан', 'туркменистан'), 'CIS'))
 _COUNTRY = re.compile(r'\b(?:%s)\b' % '|'.join(sorted(map(re.escape, _IN_TITLE), key=len, reverse=True)))
 _EXCEPT = r'(?<!\w)(?:кроме|без|не|недоступн\w*|except)\s'
 

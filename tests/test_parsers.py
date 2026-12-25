@@ -228,3 +228,15 @@ def test_every_site_knows_both_names():
     rows = funpay.items(''.join(lot(i, x, region='Казахстан') for i, x in enumerate((russian + ', Казахстан', english + ', Казахстан'))))
     assert {r['app'] for r in funpay.offers(funpay.MAIN, rows, t.Games({'1': english}, {'1': russian}))} == {'1'}
     assert len(funpay.offers(funpay.MAIN, rows, t.Games({'1': english}, {'1': russian}))) == 2
+
+
+@pytest.mark.parametrize('option, codes', [
+    ('СНГ: Азербайджан, Армения, Грузия, Кыргызстан, Молдова, Таджикистан, Туркменистан, Узбекистан', ['CIS', 'UZ']),
+    ('СНГ: Армения, Азербайджан, Туркменистан и Узбекистан', ['CIS', 'UZ']),
+    ('Беларусь, Армения, Республика Молдова', ['BY', 'CIS']),
+    ('Евросоюз € (страны, официально входящие в ЕС)', ['EU']),
+    ('Китайская Народная Республика', ['CN']),
+    ('Любой регион', []),
+])
+def test_long_names_of_countries(option, codes):
+    assert t.regions(option) == codes

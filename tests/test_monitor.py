@@ -542,6 +542,41 @@ def test_hidden_doubtful_country_does_not_lift_the_game(db, tmp_path):
         browser.close()
 
 
+def test_every_profitable_country_is_in_sight_by_profit(db, tmp_path):
+    """No country goes first by itself, and a lone seller abroad is marked but not hidden."""
+    api = pytest.importorskip('playwright.sync_api')
+    regions = ('RU', 'KZ', 'TR', 'CN', 'IN', 'US', 'EU', 'AR', 'BR')
+    cost(db, **{r: 10 for r in regions})
+    for i, region in enumerate(regions):
+        price = 1100 + 10 * i
+        sell(db, 'GGsel', [price] if region == 'EU' else [price, price + 5, price + 9], region=region)
+    build.write(db, data(), tmp_path / 'index.html')
+    store.put(db, 'top sellers', {'RU': [[2, '1', 'Example Game']], 'WW': []})
+    store.put(db, 'top sellers:at', NOW)
+    build.write(db, data(), tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        want = ['Бразилия', 'Аргентина', 'Европа !', 'США', 'Индия', 'Китай', 'Турция', 'Казахстан', 'Россия']
+        first = lambda place: [x.split('\n')[0].strip() for x in page.locator(place).all_inner_texts()]
+        assert first('.game .place .geo') == want
+        page.locator('.game .place .geo', has_text='Турция').click()
+        assert 'GGsel · Турция' in page.locator('.game .place').first.inner_text()
+        page.get_by_role('button', name='Все страны и поставщики').click()
+        assert [x.split()[0] for x in first('.game tbody tr')[:2]] == ['Бразилия', 'Аргентина'] and page.locator('.game tbody tr').count() == 9
+        page.get_by_role('tab', name='Что продавать').click()
+        assert first('.item .geo[aria-pressed]') == want and 'Бразилия · цена продажи' in page.locator('.item').inner_text()
+        page.get_by_role('button', name='Таблица').click()
+        assert page.locator('.geo-row').count() == 9
+        page.get_by_role('tab', name='Лидеры Steam').click()
+        text = page.locator('tbody tr').inner_text()
+        assert 'Бразилия' in text and 'Ещё 8 стран с прибылью: Аргентина' in text and 'Россия' in text and not errors
+        browser.close()
+
+
 def test_countries_of_a_game_in_one_block(db, tmp_path):
     """Profitable countries are in sight, the others open with a button, in the table and in a card."""
     api = pytest.importorskip('playwright.sync_api')
@@ -708,6 +743,8 @@ def test_games_without_profit_have_their_own_flag(db, tmp_path):
         page.goto((tmp_path / 'index.html').as_uri())
         page.get_by_role('tab', name='Куда заходить').click()
         names = lambda: page.locator('.game .who b').all_inner_texts()
+        assert names() == ['Profit', 'Far away', 'Loss', 'Unsold']
+        page.get_by_label('Страна').select_option('near')
         good, dead = page.get_by_label('прибыльные', exact=True), page.get_by_label('неликвид')
         assert good.is_checked() and dead.is_checked()
         assert names() == ['Profit', 'Loss', 'Far away', 'Unsold']

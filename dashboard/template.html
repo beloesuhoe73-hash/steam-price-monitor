@@ -163,8 +163,14 @@ const spend=r=>el('div',{class:'spend'},split(parts(r)),...costs(r).map(([n,p,v,
   el('div',{class:'total'},el('i',{style:'background:var(--net)'}),el('span',{},'Остаётся вам'),el('b',{class:'good'},rub(r.net))));
 function bars(list,cls=''){const top=Math.max(...list.map(x=>x[1]),1);return list.map(([name,v,text,tip])=>el('div',{class:'bar','data-tip':tip||`${name}: ${text}`},el('span',{},name),el('div',{},el('i',{class:cls,style:`width:calc((100% - 78px)*${v/top})`}),text)))}
 const TIP=$('tip');
-document.addEventListener('pointermove',e=>{const t=e.target.closest?.('[data-tip]');TIP.hidden=!t;if(!t)return;TIP.textContent=t.dataset.tip;TIP.style.left=Math.max(6,Math.min(e.clientX+14,innerWidth-TIP.offsetWidth-8))+'px';TIP.style.top=Math.max(6,e.clientY-TIP.offsetHeight-12)+'px'});
-document.addEventListener('pointerleave',()=>{TIP.hidden=true});
+/* A finger that scrolls the page must not leave a hint behind: on a phone it opens by a tap and goes away by itself. */
+let tipTimer;const hideTip=()=>{clearTimeout(tipTimer);TIP.hidden=true};
+const showTip=e=>{const t=e.target.closest?.('[data-tip]');clearTimeout(tipTimer);TIP.hidden=!t;if(!t)return;TIP.textContent=t.dataset.tip;TIP.style.left=Math.max(6,Math.min(e.clientX+14,innerWidth-TIP.offsetWidth-8))+'px';TIP.style.top=Math.max(6,e.clientY-TIP.offsetHeight-12)+'px'};
+document.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')showTip(e)});
+document.addEventListener('pointerup',e=>{if(e.pointerType==='touch'&&!e.target.closest?.('button')){showTip(e);tipTimer=setTimeout(hideTip,3000)}});
+for(const n of ['pointerdown','pointercancel'])document.addEventListener(n,hideTip);
+document.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')hideTip()});
+document.addEventListener('scroll',hideTip,{capture:true,passive:true});
 
 /* ---- screens ---- */
 /* Which site and country suits a game. The order of a pair: a proven profit first, then the profit itself. */

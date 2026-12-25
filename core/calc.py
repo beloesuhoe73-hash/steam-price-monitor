@@ -24,16 +24,25 @@ ARCHIVE = ' (архив)'   # old prices typed in by hand, used only where no li
 WORLD = 'WW'       # one price for every country, the country itself is not confirmed
 
 
-def trust(site_min, sellers, other_min, buy, steam):
-    """('good' | 'fair' | 'check', reason). A lone high price is not a market."""
+def trust(site_min, sellers, other_min, buy, steam, abroad=None):
+    """('good' | 'fair' | 'check', reason). A lone high price is not a market.
+
+    `abroad` is the lowest price of the game in the other countries."""
     if other_min and site_min > other_min * 1.3:
         return 'check', 'на другой площадке заметно дешевле'
-    if steam and sellers < 3 and site_min > steam * 1.05:
+    if steam and site_min > steam * (1.05 if sellers < 3 else 1.3):
         return 'check', 'дороже, чем в самом Steam'
     if site_min < buy * .5:
         return 'check', 'подозрительно дёшево'
     if sellers < 3 and site_min > buy * 1.8:
         return 'check', 'цена намного выше закупки, а продавцов мало'
+    if site_min > max(buy * 3, buy + 300):
+        return 'check', 'цена втрое выше закупки, так почти не бывает'
+    # The supplier price must explain the gap: some countries really are dearer.
+    if abroad and site_min > max(abroad * 2, abroad + 100) and buy < abroad * 1.3:
+        return 'check', 'для другой страны эту игру продают вдвое дешевле'
+    if steam and site_min > steam * 1.15:
+        return 'fair', 'дороже, чем в самом Steam'
     if sellers >= 3:
         return 'good', f'продавцов: {sellers}'
     if sellers == 2 or other_min:
@@ -48,7 +57,7 @@ def collect(db, names, mine=(), top=None, now=None):
     rates = json.loads((db.execute("SELECT value FROM meta WHERE key='rates'").fetchone() or ['{}'])[0])
     usd = rates.get('USD')
     offers = defaultdict(lambda: defaultdict(list))
-    per_day = defaultdict(float)
+    per_day = defaultdict(dict)      # {game: {site: sales a day}}, a site is there only when it shows its sales
     seen_lot = set()
     recent = _recent_sales(db)
     for site, lot, app, region, price, seller, url, sales, listed, seen in db.execute(
@@ -56,15 +65,19 @@ def collect(db, names, mine=(), top=None, now=None):
         if now - seen > FRESH[site] * 3600:
             continue
         offers[app, region][site].append((price / 100, seller, url, seen, lot))
-        if site == 'GGsel' and sales and lot not in seen_lot:
-            seen_lot.add(lot)
-            per_day[app] += recent.get(lot, _average(sales, listed, now))
+        if sales is not None and (site, lot, app) not in seen_lot:
+            seen_lot.add((site, lot, app))
+            per_day[app][site] = per_day[app].get(site, 0) + (recent.get(lot, _average(sales, listed, now)) if sales else 0)
     cost, chosen = supplier_prices(db, names, now)
     steam = {(a, c): (i, f, d, cur) for a, c, i, f, d, cur in
              db.execute('SELECT app, cc, initial, final, discount, currency FROM steam')}
     usual = {(s, a, r): u for s, a, sub, r, u in db.execute(
         'SELECT supplier, app, sub, region, MAX(usd) FROM cost_log WHERE ts>? GROUP BY 1, 2, 3, 4',
         (now - 60 * 86400,)) if chosen.get((s, a)) == sub}
+
+    low = defaultdict(dict)
+    for (app, region), sites in offers.items():
+        low[app][region] = min(lot[0] for lots in sites.values() for lot in lots)
 
     rows = []
     for (app, region), sites in offers.items():
@@ -78,6 +91,8 @@ def collect(db, names, mine=(), top=None, now=None):
             normal = usual.get((supplier, app, WORLD if world else region), price_usd)
             discount = round(100 * (1 - price_usd / normal)) if price_usd < normal * .8 else 0
         steam_rub = s[1] / 100 * rates[s[3]] if s and s[1] and s[3] in rates else None
+        absent = bool(s) and s[1] is None      # Steam does not sell the game in this country
+        abroad = min((v for r, v in low[app].items() if r != region), default=None)
         best = {}
         for site, lots in sites.items():
             lots.sort()
@@ -87,7 +102,12 @@ def collect(db, names, mine=(), top=None, now=None):
             best[site] = (lots[0], sorted(sellers.values()))
         for site, (first, ladder) in best.items():
             others = [b[0][0] for k, b in best.items() if k != site]
-            level, why = trust(first[0], len(ladder), min(others, default=None), price_usd * usd, steam_rub)
+            level, why = trust(first[0], len(ladder), min(others, default=None), price_usd * usd, steam_rub, abroad)
+            # Such games sell best of all, so they are hidden only when no supplier names this country.
+            if absent and world:
+                level, why = 'check', 'игры нет в Steam этой страны, гифт может не дойти'
+            elif absent and level == 'good':
+                level, why = 'fair', 'игры нет в Steam этой страны, но поставщик её туда продаёт'
             # A worldwide price far below the local one usually cannot be gifted to that country.
             local = [p[0] for p in prices if not p[2]] + ([steam_rub / usd] if steam_rub else [])
             if world and local and price_usd < min(local) * .7:
@@ -103,7 +123,8 @@ def collect(db, names, mine=(), top=None, now=None):
                 steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why,
                 section=first[4].split(':')[0] if site == 'FunPay' else None))
     apps = {r['app'] for r in rows}
-    games = {a: dict(name=names[a], day=round(per_day.get(a, 0), 2), top=top.get(a), mine=a in mine) for a in apps}
+    games = {a: dict(name=names[a], day=round(sum(per_day[a].values()), 3),
+                     sold={s: round(v, 3) for s, v in per_day[a].items()}, top=top.get(a), mine=a in mine) for a in apps}
     return dict(rate=usd, games=games, rows=rows)
 
 

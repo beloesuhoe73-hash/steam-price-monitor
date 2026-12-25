@@ -105,6 +105,11 @@ TAIL = re.compile(
     r'^(?:steam|стим|ru|рф|ру|росси\w*|авто\w*|auto\w*|gift\w*|подар\w*|гифт\w*|ua|kz|by|tr|global|мгновенн\w*|доставк\w*|'
     r'украин\w*|казахстан\w*|беларус\w*|турци\w*|аргентин\w*|все|весь|мир|пк|pc|регион\w*|снг|для|быстр\w*|гарантия|на|'
     r'за|в|игра|cis|kzt?|uah?|лучш\w*|низк\w*|моментальн\w*|24|0|экшен|приключен\w*|страна|любо\w*|без|вашу?|ваш)(?: |$)')
+LEAD = re.compile(
+    r'^(?:(?:24 7|от|на|в|для|and|и|топ|хит|new|sale|скидк\w*|купить|игр\w*|game|steam|стим|gift\w*|гифт\w*|подар\w*|пк|pc|'
+    r'авто\w*|auto\w*|delivery|доставк\w*|выдач\w*|момент\w*|мгновенн\w*|быстр\w*|ссылк\w*|дешев\w*|standard|edition|'
+    r'стандартн\w*|издани\w*|рф|ру|ru|росси\w*|кз|kz|казахстан\w*|снг|cis|рб|by|беларус\w*|укр\w*|ua|мир|весь|все|любо\w*|'
+    r'регион\w*|global)(?: |$))*$')
 SEQUEL = re.compile(r'^(?:\d{1,4}|i{2,3}|iv|vi{0,3}|ix|x)(?: |$)')
 
 
@@ -138,11 +143,14 @@ def fragments(title):
 
 
 def names_exactly(name, title):
-    """False when the title goes on to another product: «God of War Ragnarök» for «God of War»."""
+    """False when the title is about another product: «God of War Ragnarök» for «God of War»,
+    «The Longest Journey» for «Journey»."""
     n, tails = norm(name), []
     for part in map(norm, fragments(title)):
         m = re.search(rf'(?:^| ){re.escape(n)}(?: |$)', part)
         if m:
+            if not LEAD.match(part[:m.start()].strip()):
+                return False
             tails.append(' '.join(CHOICE.sub(' ', STANDARD.sub(' ', part[m.end():])).split()))
     return bool(tails) and all(not x or TAIL.match(x) for x in tails)
 

@@ -48,6 +48,13 @@ def countries(name, title):
     return codes
 
 
+def right_game(name, title):
+    try:
+        return bool(countries(name, title))
+    except Skip:
+        return False
+
+
 class Site:
     """One open browser page. Every answer is the one the page itself asks for."""
 
@@ -153,7 +160,7 @@ def best_section(name, games):
 
 
 def offers(app, name, lots, cap=10):
-    """Confirmed gifts, the cheapest `cap` for every country."""
+    """Confirmed gifts: the cheapest `cap` for every country and all the lots that have been sold, they show the demand."""
     rows, taken = {}, {}
     for x in sorted((x for x in lots if isinstance(x.get('price'), (int, float)) and x['price'] > 0), key=lambda x: x['price']):
         seller = (x.get('seller') or {}).get('username')
@@ -165,11 +172,12 @@ def offers(app, name, lots, cap=10):
             continue
         for code in codes:
             lot = x['slug'].split('-')[0]
-            if (lot, code) in rows or taken.get(code, 0) >= cap:
+            sold = x.get('dealsCounter')
+            if (lot, code) in rows or taken.get(code, 0) >= cap and not sold:
                 continue
             taken[code] = taken.get(code, 0) + 1
             rows[lot, code] = dict(lot=lot, app=app, region=code, price=round(x['price'] * 100), seller=seller,
-                                   url=f"{HOST}/products/{x['slug']}", title=x['name'])
+                                   url=f"{HOST}/products/{x['slug']}", title=x['name'], sales=sold, listed=x.get('createdAt'))
     return list(rows.values())
 
 

@@ -21,7 +21,7 @@ from collectors.suppliers import SUPPLIERS
 from collectors.web import Blocked, Failed
 from core import calc, store
 from core.calc import ARCHIVE
-from core.text import Games, names_exactly
+from core.text import Games
 from dashboard import build
 
 MSK = timezone(timedelta(hours=3))
@@ -64,13 +64,13 @@ def seed(db, data):
                        [('FunPay', k, a) for k, a in data.sections.items() if a in data.names] +
                        [('Playerok', a, a) for a in data.names])
     # Lots saved before the stricter title rule: drop the ones that sell another game.
-    if store.get(db, 'title rule', 0) < 1:
+    if store.get(db, 'title rule', 0) < 2:
         wrong = [(lot, app) for lot, app, title in db.execute(
-            "SELECT DISTINCT lot, app, title FROM offers WHERE site='FunPay' AND lot NOT LIKE ?", (funpay.MAIN + ':%',))
-            if not names_exactly(data.names.get(app, ''), title)]
+            "SELECT DISTINCT lot, app, title FROM offers WHERE site='Playerok'")
+            if not playerok.right_game(data.names.get(app, ''), title)]
         with db:
-            db.executemany("DELETE FROM offers WHERE site='FunPay' AND lot=? AND app=?", wrong)
-        store.put(db, 'title rule', 1)
+            db.executemany("DELETE FROM offers WHERE site='Playerok' AND lot=? AND app=?", wrong)
+        store.put(db, 'title rule', 2)
     # The old search missed most sellers: check every game again. Old prices stay until then.
     if store.get(db, 'playerok search', 0) < 1:
         with db:

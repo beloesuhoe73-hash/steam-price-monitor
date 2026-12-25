@@ -129,10 +129,11 @@ def test_live_supplier_goes_before_the_archive(db):
 
 def test_saved_lots_of_other_games_are_dropped_once(db):
     d = data()
-    for lot, title in (('5:1', 'Example Game Breakpoint | Steam Gift'), ('5:2', 'Example Game | Steam Gift'), ('211:3', 'Example Game X')):
-        store.replace_offers(db, 'FunPay', 'lot=?', (lot,), [dict(lot=lot, app='1', region='RU', price=1, seller='s', url='', title=title)])
+    for lot, title in (('1', 'Example Game Breakpoint | Steam Gift | РФ'), ('2', 'Example Game | Steam Gift | РФ'),
+                       ('3', 'The Longest Example Game | Steam Gift | РФ')):
+        store.replace_offers(db, 'Playerok', 'lot=?', (lot,), [dict(lot=lot, app='1', region='RU', price=1, seller='s', url='', title=title)])
     run.seed(db, d)
-    assert [x for x, in db.execute('SELECT lot FROM offers ORDER BY 1')] == ['211:3', '5:2']
+    assert [x for x, in db.execute('SELECT lot FROM offers')] == ['2']
 
 
 
@@ -154,6 +155,58 @@ def test_demand_uses_listing_age(db):
     day = time.strftime('%Y-%m-%d', time.gmtime(NOW - 10 * 86400))
     sell(db, 'GGsel', [1300], sales=50, listed=day)
     assert calc.collect(db, data().names)['games']['1']['day'] == pytest.approx(5, rel=.15)
+
+
+def test_demand_of_every_site(db):
+    """Deals of a Playerok lot count once for all its countries. No data is not the same as no sales."""
+    cost(db, RU=10, KZ=10)
+    day = time.strftime('%Y-%m-%dT00:00:00Z', time.gmtime(NOW - 10 * 86400))
+    lots = [dict(lot='a', app='1', region=r, price=130000, seller='s', url='', title='t', sales=20, listed=day) for r in ('RU', 'KZ')]
+    store.replace_offers(db, 'Playerok', 'app=?', ('1',), lots, NOW)
+    sell(db, 'FunPay', [1300])
+    game = calc.collect(db, data().names)['games']['1']
+    assert game['sold'] == {'Playerok': pytest.approx(2, rel=.15)} and game['day'] == game['sold']['Playerok']
+    sell(db, 'GGsel', [1300], sales=0)
+    assert calc.collect(db, data().names)['games']['1']['sold']['GGsel'] == 0
+    store.snapshot(db, '2026-12-25', NOW - 3600)
+    assert db.execute('SELECT lot, total FROM sales ORDER BY 1').fetchall() == [('GGsel1RU0', 0), ('a', 20)]
+
+
+def steam(db, final, app='1', cc='RU'):
+    with db:
+        db.execute('REPLACE INTO steam VALUES(?,?,?,?,?,?,?)', (app, cc, final and final * 100, final and final * 100, 0 if final else None,
+                                                                'RUB' if final else None, NOW))
+
+
+def test_game_missing_from_the_local_steam(db):
+    """A worldwide price proves nothing there, a price for this very country does."""
+    store.save_cost(db, 'G-Engine', [('1', 'g', 'Example Game', True, {'WW': 10})], NOW)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    assert rows(db)['1', 'GGsel', 'RU']['trust'] == 'good'
+    steam(db, None)
+    assert rows(db)['1', 'GGsel', 'RU']['trust'] == 'check'
+    cost(db, RU=9)
+    r = rows(db)['1', 'GGsel', 'RU']
+    assert r['supplier'] == 'SkyZiro' and r['trust'] == 'fair' and 'поставщик' in r['why']
+
+
+@pytest.mark.parametrize('price, level', [(1300, 'good'), (1000, 'fair'), (900, 'check')])
+def test_market_dearer_than_steam(db, price, level):
+    cost(db, RU=10)
+    steam(db, price)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    assert rows(db)['1', 'GGsel', 'RU']['trust'] == level
+
+
+def test_many_sellers_with_an_absurd_price(db):
+    cost(db, RU=2.5, KZ=2.5)
+    sell(db, 'FunPay', [3299, 5295, 7480])
+    assert rows(db)['1', 'FunPay', 'RU']['trust'] == 'check'
+    sell(db, 'FunPay', [550, 560, 570])
+    assert rows(db)['1', 'FunPay', 'RU']['trust'] == 'good'
+    sell(db, 'FunPay', [250, 260, 270], region='KZ')
+    got = rows(db)
+    assert got['1', 'FunPay', 'RU']['trust'] == 'check' and got['1', 'FunPay', 'KZ']['trust'] == 'good'
 
 
 def test_queue_order(db):

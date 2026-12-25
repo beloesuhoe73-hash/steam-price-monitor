@@ -162,6 +162,9 @@ const parts=r=>[[r.buy,'var(--buy)','Закупка: '+rub(r.buy)],[sum(r,'fee')
 const spend=r=>el('div',{class:'spend'},split(parts(r)),...costs(r).map(([n,p,v,k])=>el('div',{},el('i',{style:`background:var(--${k})`}),el('span',{},n,' ',el('small',{},p)),el('b',{},'−'+rub(v,v<10?1:0)))),
   el('div',{class:'total'},el('i',{style:'background:var(--net)'}),el('span',{},'Остаётся вам'),el('b',{class:'good'},rub(r.net))));
 function bars(list,cls=''){const top=Math.max(...list.map(x=>x[1]),1);return list.map(([name,v,text,tip])=>el('div',{class:'bar','data-tip':tip||`${name}: ${text}`},el('span',{},name),el('div',{},el('i',{class:cls,style:`width:calc((100% - 78px)*${v/top})`}),text)))}
+/* GGsel counts sales, Playerok counts deals. FunPay shows neither. */
+const pace=v=>v==null?'нет данных':v===0?'продаж нет':v>=1?`${v.toLocaleString('ru-RU',{maximumFractionDigits:1})} в день`:v*30>=1?`${Math.round(v*30)} в месяц`:'меньше 1 в месяц';
+const SELLING=['GGsel','Playerok'],demand=g=>SELLING.map(s=>[s,pace(g.sold[s])]);
 const TIP=$('tip');
 /* A finger that scrolls the page must not leave a hint behind: on a phone it opens by a tap and goes away by itself. */
 let tipTimer;const hideTip=()=>{clearTimeout(tipTimer);TIP.hidden=true};
@@ -215,7 +218,7 @@ function go(){
     const extra=el('div',{hidden:true}),open=el('button',{type:'button','aria-expanded':'false',onclick:()=>{extra.hidden=!extra.hidden;open.setAttribute('aria-expanded',String(!extra.hidden));if(!extra.childNodes.length)extra.append(detail(games[x.app]))}},'Все страны и поставщики'),b=x.best;
     return el('article',{class:'panel game'},el('div',{class:'who'},art(x.app,x.g.name,'small'),el('div',{},el('b',{},x.g.name),
       el('small',{},`Закупка ${rub(b.buy)}: ${b.supplier} $${b.usd.toFixed(2)}${b.others.map(([n,v])=>`, ${n} $${v.toFixed(2)}`).join('')}`),
-      el('small',{},x.g.day?`Продаж на GGsel: ${x.g.day.toLocaleString('ru-RU',{maximumFractionDigits:1})} в день`:'Спрос неизвестен'))),
+      el('small',{},'Спрос: '+demand(x.g).map(([s,v])=>`${s} ${v}`).join(', ')))),
       ...sites.map(s=>tile(s,x.list.filter(r=>r.site===s))),open,extra);
   }
   function fill(){
@@ -264,16 +267,16 @@ function card(r){
         ...r.others.flatMap(([n,v])=>[el('dt',{},'Другой поставщик'),el('dd',{},`$${v.toFixed(2)} ${n}`)]),
         el('dt',{},'Конкурент'),el('dd',{},link(r.url,r.seller),' '+rub(r.price)),
         el('dt',{},'Не дешевле'),el('dd',{},`${rub(r.floor)} · наценка ${pct(r.markup)}`),
-        el('dt',{},'Спрос на GGsel'),el('dd',{},r.g.day?r.g.day.toLocaleString('ru-RU',{maximumFractionDigits:1})+' в день':'нет данных')),
+        ...demand(r.g).flatMap(([s,v])=>[el('dt',{},'Спрос на '+s),el('dd',{},v)]),...(r.site==='FunPay'?[el('dt',{},'Спрос на FunPay'),el('dd',{class:'soft'},'площадка не показывает')]:[])),
       el('div',{class:'foot'},el('span',{class:'tag '+TRUST[r.trust][0]},TRUST[r.trust][1]),' '+r.why,...warn.map(w=>el('div',{class:'warn'},w)),el('div',{},'Цена проверена '+ago(r.seen)))));
 }
-const sellTable=(list,by)=>table([['Игра','','','name',by],['Закупка','','','buy',by],['Ваша цена','','','target',by],['Чистая прибыль','','','net',by],['Куда уходят деньги','l'],['Не дешевле','','Минимальная цена, при которой цель ещё выполняется','floor',by],['Мин. наценка','','К закупке по курсу ЦБ','markup',by],['Спрос на GGsel','','Продаж в день у найденных карточек игры','day',by],['Надёжность','l','','trust',by]],list.map(r=>el('tr',{},
+const sellTable=(list,by)=>table([['Игра','','','name',by],['Закупка','','','buy',by],['Ваша цена','','','target',by],['Чистая прибыль','','','net',by],['Куда уходят деньги','l'],['Не дешевле','','Минимальная цена, при которой цель ещё выполняется','floor',by],['Мин. наценка','','К закупке по курсу ЦБ','markup',by],['Спрос','','Продажи найденных объявлений игры на GGsel и Playerok. FunPay продажи не показывает','day',by],['Надёжность','l','','trust',by]],list.map(r=>el('tr',{},
   named(r.app,r.g.name,`${r.site} · ${REG[r.region]}${r.g.top?' · топ Steam №'+r.g.top:''}${r.g.mine?' · ваш товар':''}`,title(r.site,r.g.name,r.section)),
   td(rub(r.buy),el('span',{},`$${r.usd.toFixed(2)} ${r.supplier}`,r.world?el('small',{class:'warn'},'весь мир, страна не подтверждена'):null,...r.others.map(([n,v])=>el('small',{},`${n}: $${v.toFixed(2)}`)))),
   td(rub(r.target),el('span',{},'у ',link(r.url,r.seller),' ',rub(r.price),r.next?', следующий '+rub(r.next):'')),
   td(el('b',{class:'good'},rub(r.net)),pct(r.margin)+' от цены'),el('td',{class:'l'},spend(r)),
   td(rub(r.floor)),td(pct(r.markup)),
-  td(r.g.day?r.g.day.toLocaleString('ru-RU',{maximumFractionDigits:1})+' в день':'нет данных'),
+  td(...demand(r.g).map(([s,v])=>el('small',{},s+': '+v))),
   el('td',{class:'l'},el('span',{class:'tag '+TRUST[r.trust][0]},TRUST[r.trust][1]),el('small',{},r.why),r.sale?el('small',{class:'warn'},`закупка по распродаже −${r.sale}%`):null,r.steam?el('small',{},'в Steam '+rub(r.steam)):null,el('small',{},'цена проверена '+ago(r.seen))))));
 function market(kind){
   const all=D.rows.map(calc).filter(r=>r.pass&&(kind==='check')===(r.trust==='check'));

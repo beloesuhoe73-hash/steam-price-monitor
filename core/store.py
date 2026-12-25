@@ -112,7 +112,8 @@ def snapshot(db, day, fresh_after):
         db.execute("""REPLACE INTO history SELECT ?, site, app, region, MIN(price), COUNT(DISTINCT lower(seller))
             FROM offers WHERE seen>=? GROUP BY site, app, region""", (day, fresh_after))
         db.execute("""REPLACE INTO sales SELECT ?, lot, MAX(sales) FROM offers
-            WHERE site='GGsel' AND sales IS NOT NULL AND seen>=? GROUP BY lot""", (day, fresh_after))
+            WHERE (site='GGsel' AND sales IS NOT NULL OR site='Playerok' AND sales>0) AND seen>=? GROUP BY lot""",
+                   (day, fresh_after))
 
 
 def log_run(db, source, checked, priced, failed, note=''):

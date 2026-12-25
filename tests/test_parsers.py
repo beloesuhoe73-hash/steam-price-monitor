@@ -133,6 +133,25 @@ def test_playerok_offers():
     assert len(playerok.offers('1', 'Example Game', [feed(i) for i in range(30)], cap=3)) == 6
 
 
+def test_playerok_keeps_every_sold_lot():
+    """The dear lots that sell show the demand, the rest above the limit are noise."""
+    lots = [feed(i, price=100 + i) | {'dealsCounter': 7 if i == 9 else 0, 'createdAt': '2026-12-01T10:00:00Z'} for i in range(10)]
+    rows = [r for r in playerok.offers('1', 'Example Game', lots, cap=3) if r['region'] == 'RU']
+    assert [(r['price'], r['sales']) for r in rows] == [(10000, 0), (10100, 0), (10200, 0), (10900, 7)]
+    assert rows[0]['listed'][:10] == '2026-12-01'
+
+
+@pytest.mark.parametrize('name, title, right', [
+    ('Journey', 'The Longest Journey | Steam Gift | Россия', False),
+    ('REPLACED', '🎁 The Farmer Was Replaced | Steam Gift | РОССИЯ', False),
+    ('Gnomes', "🎁STEAM ПОДАРКОМ | Burglin' Gnomes | РФ+КЗ🎁", False),
+    ('Journey', '🎁 Journey | Steam Gift | Россия', True),
+    ('The Alters', '🔥 Подарок Steam от The Alters 🔥 Россия', True),
+    ('Bodycam', 'AUTO DELIVERY - BODYCAM 🎁 РОССИЯ | STEAM ПОДАРОК', True)])
+def test_words_before_the_name(name, title, right):
+    assert playerok.right_game(name, title) is right
+
+
 def test_playerok_section():
     games = [{'name': n, 'slug': s, 'categories': [{'slug': k}]} for n, s, k in (
         ('Baldurs Gate', 'baldurs-gate', 'keys'), ('Example', 'example', 'keys'), ('Example Game', 'example-game', 'keys'),

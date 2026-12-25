@@ -84,14 +84,17 @@ def collect(db, names, mine=(), top=None, now=None):
         prices = cost_for(cost.get(app, []), region)
         if not prices or not usd or app not in names:
             continue
-        price_usd, supplier, world, sure = prices[0]
         s = steam.get((app, region))
+        absent = bool(s) and s[1] is None      # Steam does not sell the game in this country
+        if absent:
+            # Only a price for this very country proves the delivery, even if a worldwide one is lower.
+            prices.sort(key=lambda p: p[2] or not p[3] or p[1].endswith(ARCHIVE))
+        price_usd, supplier, world, sure = prices[0]
         discount = s[2] if s and s[2] else 0
         if not discount:
             normal = usual.get((supplier, app, WORLD if world else region), price_usd)
             discount = round(100 * (1 - price_usd / normal)) if price_usd < normal * .8 else 0
         steam_rub = s[1] / 100 * rates[s[3]] if s and s[1] and s[3] in rates else None
-        absent = bool(s) and s[1] is None      # Steam does not sell the game in this country
         abroad = min((v for r, v in low[app].items() if r != region), default=None)
         best = {}
         for site, lots in sites.items():

@@ -185,9 +185,9 @@ def test_game_missing_from_the_local_steam(db):
     assert rows(db)['1', 'GGsel', 'RU']['trust'] == 'good'
     steam(db, None)
     assert rows(db)['1', 'GGsel', 'RU']['trust'] == 'check'
-    cost(db, RU=9)
+    cost(db, RU=10.5)
     r = rows(db)['1', 'GGsel', 'RU']
-    assert r['supplier'] == 'SkyZiro' and r['trust'] == 'fair' and 'поставщик' in r['why']
+    assert (r['supplier'], r['usd'], r['others']) == ('SkyZiro', 10.5, [['G-Engine', 10]]) and r['trust'] == 'fair' and 'поставщик' in r['why']
 
 
 @pytest.mark.parametrize('price, level', [(1300, 'good'), (1000, 'fair'), (900, 'check')])

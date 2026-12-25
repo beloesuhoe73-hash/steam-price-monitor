@@ -3,20 +3,33 @@ import json
 import time
 from pathlib import Path
 
-from core import calc
+from core import calc, store
 from core.text import base_edition
 
 TEMPLATE = Path(__file__).with_name('template.html')
 
 
+def leaders(db, names, games, now=None):
+    """Top sellers of Steam. The last value tells why a game has no profit figures: 'cost', 'market' or nothing."""
+    stock = calc.supplier_prices(db, names, now)[0]
+    return {place: dict(start=top['start'], games=[
+        [*row, None if row[1] in games else 'market' if any(p for *_, p in stock.get(row[1], [])) else 'cost'] for row in top['games']])
+        for place, top in store.get(db, 'leaders', {}).items()}
+
+
 def payload(db, data, problems, now=None):
     out = calc.collect(db, data.names, data.mine, data.top, now)
+    # Many games are listed under a Russian name: the names of the suppliers let the search find them in English too.
+    for app, title in db.execute('SELECT DISTINCT app, edition FROM cost WHERE main=1 ORDER BY 1, 2').fetchall():
+        if title and app in out['games'] and not base_edition(data.names[app], title):
+            out['games'][app].setdefault('alt', []).append(title)
     out.update(built=round(now or time.time()), problems=problems, fees=calc.FEES, costs=calc.COSTS, health=calc.sources(db, now),
                changes=calc.changes(db, data.names), compare=calc.compare(db, data.names, now),
                cost_changes=calc.cost_changes(db, data.names, now),
                listings=[[r['ggsel'], r['appid'], r['game'], '' if base_edition(r['game'], r['edition'] or r['game']) else r['edition']]
                          for r in data.listings],
-               cost=calc.main_costs(db, data.mine, data.names))
+               cost=calc.main_costs(db, data.mine, data.names),
+               leaders=leaders(db, data.names, out['games'], now))
     return out
 
 

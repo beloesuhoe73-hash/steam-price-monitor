@@ -65,6 +65,8 @@ tbody tr:last-child td{border-bottom:0}tbody tr:hover{background:var(--raised)}t
 .meter{height:10px;border-radius:5px;background:var(--track);overflow:hidden}.meter i{display:block;height:100%;border-radius:5px;background:var(--buy)}
 details{padding:13px 17px;margin:18px 0}summary{cursor:pointer;font-weight:600}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;margin:12px 0}.fields label{display:grid;gap:4px;font-size:13.5px}.fields input{width:100%;background:var(--raised)}
+.found{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 14px;margin:8px 0}.found>div:nth-child(2){flex:1 1 200px;min-width:0}.found small{display:block}.found small.warn{color:var(--warn)}.found small.bad{color:var(--bad)}.found button{padding:6px 12px;font-size:13.5px}
+#leaders td:nth-child(2) small,#leaders td:nth-child(3) small{white-space:nowrap}button.open{display:block;margin-top:6px;padding:4px 10px;font-size:13px}
 .empty{padding:34px;text-align:center;color:var(--soft)}.more{margin:16px auto;display:block}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--page);padding:6px 10px;border-radius:8px;font-size:13px;max-width:280px}
 h3,h2{text-wrap:balance}.map td,.map th{text-align:center}.map td:first-child,.map th:first-child{text-align:left;min-width:130px}.map .heat{padding:2px;background:color-mix(in srgb,var(--net) var(--v),var(--card))}.heat button{width:100%;border:0;background:none;padding:8px;font-weight:650;border-radius:6px}.heat button:hover{background:var(--track)}
@@ -137,7 +139,7 @@ const SORT={net:['Прибыль, ₽',r=>r.net],margin:['Прибыль, %',r=>
 try{const p=JSON.parse(load('elcom-filter')||'null');if(p)for(const k of KEEP)if(typeof p[k]===typeof F[k])F[k]=p[k];if(!SORT[F.sort])F.sort='net'}catch{}
 const order=list=>{const v=SORT[F.sort][1],s=F.up?1:-1;return list.sort((a,b)=>{const x=v(a),y=v(b);return (typeof x==='string'?x.localeCompare(y,'ru'):x-y)*s||b.net-a.net})};
 let tab='go',shown=60,cards=load('elcom-view')!=='table';
-const TABS={go:'Куда заходить',sell:'Что продавать',check:'Проверить',mine:'Мои товары',suppliers:'Поставщики',moves:'Изменения цен',state:'Состояние сбора'};
+const TABS={go:'Куда заходить',leaders:'Лидеры Steam',sell:'Что продавать',check:'Проверить',mine:'Мои товары',suppliers:'Поставщики',moves:'Изменения цен',state:'Состояние сбора'};
 const table=(heads,rows)=>el('div',{class:'wrap',tabIndex:0},el('table',{},el('thead',{},el('tr',{},...heads.map(h=>h[3]?el('th',{class:h[1]||'',title:h[2]||'','aria-sort':F.sort===h[3]?(F.up?'ascending':'descending'):'none'},el('button',{type:'button','data-sort':h[3],onclick:()=>h[4](h[3])},h[0],el('span',{'aria-hidden':'true'},F.sort===h[3]?(F.up?' ▲':' ▼'):' ↕'))):el('th',{class:h[1]||'',title:h[2]||''},h[0])))),el('tbody',{},...rows)));
 /* On a phone every row turns into a block, the column name stands beside the value. */
 const stack=(heads,rows)=>{for(const r of rows)[...r.cells].forEach((c,i)=>{c.dataset.label=heads[i][0]});const t=table(heads,rows);t.classList.add('stack');return t};
@@ -187,6 +189,35 @@ const better=(a,b)=>!b||sound(a)-sound(b)>0||(sound(a)===sound(b)&&((a.trust!=='
 const verdict=r=>sound(r)?['good','✓ заходить']:r.pass?['warn','! проверить']:r.net>0?['warn','ниже цели']:['bad','в убыток'];
 const inRegion=r=>F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region);
 const plus=x=>(x>0?'+':x<0?'−':'')+rub(Math.abs(x));
+/* The search forgives signs, case and accents: "battlefield 6" finds Battlefield™ 6, "baldurs gate" finds Baldur's Gate. A Steam ID or a link to the Steam page works too. */
+const plain=s=>s.replace(/[™®©]/g,'').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,'');
+for(const g of Object.values(D.games))g.keys=[g.name,...g.alt||[]].map(n=>' '+plain(n).split(/\s+/).filter(Boolean).join(' '));
+function finder(){
+  const id=F.q.match(/\/app\/(\d+)/)?.[1]||F.q.trim(),words=plain(F.q).split(/\s+/).filter(Boolean),whole=words.join('');
+  if(!F.q.trim())return null;
+  /* Every word begins a word of the name, or the whole text does with any spaces. A single word may also stand inside a word. */
+  const solid=whole&&new RegExp(' '+[...whole].join(' ?'),'u'),place=key=>key.search(solid);
+  const fits=key=>words.every(w=>key.includes(' '+w))||place(key)>=0||(words.length===1&&key.includes(whole));
+  const rank=key=>key.replaceAll(' ','')===whole?0:place(key)===0?1:place(key)>0?2:3;
+  return {has:app=>app===id||(!!whole&&D.games[app].keys.some(fits)),rank:app=>app===id?0:Math.min(...D.games[app].keys.map(rank))};
+}
+/* A game that was searched for but does not fit the screen is named together with the reason. */
+function leftOut(q,shownApps,kind){
+  const rest=Object.keys(D.games).filter(a=>q.has(a)&&!shownApps.has(a)).sort((a,b)=>q.rank(a)-q.rank(b)||D.games[b].day-D.games[a].day);
+  if(!rest.length)return shownApps.size?null:empty('Такой игры в дашборде нет: у поставщиков нет на неё цены или на площадках не нашлось подходящих предложений. Проверьте название, оно пишется как в Steam, или введите Steam ID.');
+  const by={},some=new Set(rest.slice(0,12));for(const r of D.rows)if(some.has(r.app))(by[r.app]??=[]).push(calc(r));
+  const wide=()=>Object.assign(F,{site:'',mine:false,sale:false,trust:'',net:'',margin:'',day:'',buy:''});
+  const line=app=>{
+    const near=by[app].filter(inRegion),list=near.length?near:by[app],here=r=>r.pass&&(kind==='check')===(r.trust==='check'),other=kind==='check'?'sell':'check';
+    const fits=list.filter(here),there=list.filter(r=>r.pass&&!here(r)),best=list.reduce((a,b)=>better(b,a)?b:a),at=`${best.site}, ${REG[best.region]}`;
+    const [say,text,act]=kind!=='go'&&fits.length?['warn',near.length?'скрыта вашими фильтрами':'есть только в других странах',['Показать',()=>{wide();if(!near.length)F.region='all';show(kind)}]]
+      :kind!=='go'&&there.length?['warn',`лежит в разделе «${TABS[other]}»`,['Открыть раздел',()=>{wide();if(!near.length)F.region='all';show(other)}]]
+      :kind==='go'?['warn','есть только в других странах',['Показать',()=>{F.region='all';show('go')}]]
+      :[best.net>0?'warn':'bad',best.net>0?`прибыль ниже вашей цели: лучшая ${plus(best.net)} (${at})`:`в убыток: лучшая ${plus(best.net)} (${at})`,['Все страны и цены',()=>{if(!near.length)F.region='all';show('go');$('view').querySelector('.tools').scrollIntoView()}]];
+    return el('div',{class:'panel found'},art(app,D.games[app].name,'small'),el('div',{},el('b',{},D.games[app].name),el('small',{class:say},text)),el('button',{type:'button',onclick:act[1]},act[0]));
+  };
+  return el('div',{},el('h2',{style:'margin-top:18px'},shownApps.size?'Ещё нашлось, но сюда не попало':'Игра есть, но сюда не попала'),...[...some].map(line),rest.length>12?el('p',{class:'soft'},`И ещё ${rest.length-12}. Уточните название.`):null);
+}
 function go(){
   const rows=D.rows.map(calc),sites=Object.keys(D.fees),box=el('div'),out=el('div'),map=el('div');
   const cells={};for(const r of rows)if(sound(r))((cells[r.region]??={})[r.site]??=[]).push(r);
@@ -226,18 +257,18 @@ function go(){
       ...sites.map(s=>tile(s,x.list.filter(r=>r.site===s))),open,extra);
   }
   function fill(){
-    const q=F.q.trim().toLowerCase(),list=[];
+    const q=finder(),list=[];
     for(const [app,all] of Object.entries(games)){
-      const g=D.games[app];if(q&&!g.name.toLowerCase().includes(q)&&app!==q)continue;
+      const g=D.games[app];if(q&&!q.has(app))continue;
       const here=all.filter(inRegion);if(!here.length)continue;
       let best=null;for(const r of here)if(better(r,best))best=r;
       if(!G.all&&!q&&!sound(best))continue;
       list.push({app,g,list:here,best,ok:sound(best)});
     }
     const key={score:x=>x.best.score,net:x=>x.best.net,day:x=>x.g.day}[G.sort];
-    list.sort((a,b)=>b.ok-a.ok||key(b)-key(a)||b.best.net-a.best.net);
+    list.sort((a,b)=>(q?q.rank(a.app)-q.rank(b.app):0)||b.ok-a.ok||key(b)-key(a)||b.best.net-a.best.net);
     out.replaceChildren(el('p',{class:'soft'},`Игр: ${list.length}. На плитке: цена на 1 ₽ ниже самого дешёвого конкурента и чистая прибыль с продажи.`),...list.slice(0,shown).map(row));
-    if(!list.length)out.append(empty('Ничего не нашлось. Смените страну или включите «и невыгодные».'));
+    if(!list.length)out.append(q?leftOut(q,new Set(),'go'):empty('Ничего не нашлось. Смените страну или включите «и невыгодные».'));
     if(list.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=60;fill()}},`Показать ещё (осталось ${list.length-shown})`));
   }
   const again=()=>{shown=60;fill()},regions=[...new Set(rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
@@ -247,6 +278,33 @@ function go(){
     select('Страна',F.region,[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])],v=>{F.region=v}),
     select('Порядок игр',G.sort,[['score','Сначала: прибыль × спрос'],['net','Сначала: прибыль'],['day','Сначала: спрос']],v=>{G.sort=v}),
     el('label',{},el('input',{type:'checkbox',checked:G.all,onchange:e=>{G.all=e.target.checked;again()}}),'и невыгодные')),out);
+  fill();return box;
+}
+/* What people buy in Steam itself, and what each of these games brings us. */
+const L={world:false,good:false};
+function leaders(){
+  const box=el('div'),out=el('div',{id:'leaders'}),top=D.leaders?.[L.world?'WW':'RU'];
+  if(!top){box.append(empty('Список лидеров появится после ближайшего сбора цен, он идёт раз в час.'));return box}
+  const day=t=>new Date(t*1000).toLocaleDateString('ru-RU',{timeZone:'UTC',day:'2-digit',month:'2-digit'}),by={};
+  for(const r of D.rows.map(calc))if(inRegion(r))(by[r.app]??=[]).push(r);
+  const list=top.games.map(([place,app,name,last,why])=>{let best=null;for(const r of by[app]||[])if(better(r,best))best=r;return {place,app,name,last,why,best,ok:!!best&&sound(best)}});
+  const n=f=>list.filter(f).length,regions=[...new Set(D.rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
+  const NONE={cost:['нет закупки','ни один поставщик её не продаёт'],market:['нет конкурентов','закупка есть, но на площадках не нашлось подходящих предложений']};
+  const moved=x=>x.last==null?'новая в топе':x.last===x.place?'место не изменилось':`${x.last>x.place?'▲':'▼'} было №${x.last}`;
+  function line(x){
+    const b=x.best,name=el('b',{},`№${x.place} ${x.name}`);
+    if(!b){const [t,w]=x.why?NONE[x.why]:['нет предложений','в выбранной стране цен нет'];return el('tr',{},named(x.app,x.name,moved(x),name),td('—'),td('—'),td('—'),el('td',{class:'l'},el('div',{},el('span',{class:'tag'},t),el('small',{},w))))}
+    const v=verdict(b);
+    return el('tr',{},named(x.app,x.name,`${moved(x)} · спрос: ${demand(b.g).map(([s,v])=>s+' '+v).join(', ')}`,name),td(rub(b.buy),`$${b.usd.toFixed(2)} ${b.supplier}`),
+      td(rub(b.target),el('span',{},`${name0(b.site)} · ${REG[b.region]}`,el('br'),'у ',link(b.url,b.seller),' '+rub(b.price))),td(el('b',{class:b.net>0?'good':'bad'},plus(b.net)),pct(b.margin)+' от цены'),
+      el('td',{class:'l'},el('div',{},el('span',{class:'tag '+v[0]},v[1]),b.trust==='check'?el('small',{},b.why):null,el('button',{type:'button',class:'open',onclick:()=>{F.q=x.app;show('go');$('view').querySelector('.tools').scrollIntoView()}},'Все страны и цены'))));
+  }
+  const fill=()=>{const some=L.good?list.filter(x=>x.ok):list;out.replaceChildren(some.length?stack([['Игра'],['Закупка'],['Поставить'],['Чистая прибыль'],['Вывод','l']],some.map(line)):empty('В выбранной стране ни один лидер не проходит вашу цель.'))};
+  const region=el('select',{'aria-label':'Страна покупателя',onchange:e=>{F.region=e.target.value;draw()}},...[['near','Продаём: Россия и соседи'],['all','Продаём: все страны'],...regions.map(r=>[r,'Продаём: '+REG[r]])].map(([v,t])=>el('option',{value:v},t)));region.value=F.region;
+  box.append(el('p',{class:'soft'},`Что больше всего покупали в самом Steam за неделю ${day(top.start)}–${day(top.start+6*86400)}. Список составляет Steam и обновляет раз в неделю. Бесплатные игры пропущены, поэтому номера идут не подряд. Показано лучшее место для продажи каждой игры.`),
+    el('div',{class:'kpis'},kpi(String(n(x=>x.ok)),`из ${list.length} лидеров проходят вашу цель`,true),kpi(String(n(x=>x.best&&!x.ok&&x.best.pass)),'надо проверить цену'),kpi(String(n(x=>x.best&&!x.best.pass)),'прибыль ниже цели или убыток'),kpi(String(n(x=>!x.best)),'нет закупки или цен')),
+    el('div',{class:'tools'},el('div',{class:'seg'},...[['Топ России',false],['Топ мира',true]].map(([t,v])=>el('button',{type:'button','aria-pressed':String(L.world===v),onclick:()=>{L.world=v;draw()}},t))),region,
+      el('label',{},el('input',{type:'checkbox',checked:L.good,onchange:e=>{L.good=e.target.checked;fill()}}),'только прибыльные')),out);
   fill();return box;
 }
 function suppliers(){
@@ -324,8 +382,9 @@ function market(kind){
   const flag=(key,text)=>el('label',{},el('input',{type:'checkbox',checked:F[key],onchange:e=>{F[key]=e.target.checked;again()}}),text);
   const views=[['Карточки',true],['Таблица',false]].map(([t,v])=>el('button',{type:'button','aria-pressed':String(cards===v),onclick:()=>{cards=v;save('elcom-view',v?'cards':'table');views.forEach((b,i)=>b.setAttribute('aria-pressed',String(cards===(i===0))));fill()}},t));
   function fill(){
-    const q=F.q.trim().toLowerCase();
-    const list=order(all.filter(r=>(!q||r.g.name.toLowerCase().includes(q)||r.app===q)&&(!F.site||r.site===F.site)&&(F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region))&&(!F.mine||r.g.mine)&&(!F.sale||!r.sale)&&pass(r)));
+    const q=finder();
+    const list=order(all.filter(r=>(!q||q.has(r.app))&&(!F.site||r.site===F.site)&&(F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region))&&(!F.mine||r.g.mine)&&(!F.sale||!r.sale)&&pass(r)));
+    if(q)list.sort((a,b)=>q.rank(a.app)-q.rank(b.app));
     const blocks=[...groups(list)].map(([k,rows])=>[rows,whole.get(k).filter(r=>!rows.includes(r)).sort((a,b)=>b.net-a.net)]);
     top.replaceChildren();out.replaceChildren();
     if(kind==='sell'){
@@ -335,10 +394,13 @@ function market(kind){
         el('div',{class:'panel'},el('h2',{},'Самая большая прибыль с одной продажи'),...bars(best.slice(0,8).map(r=>[r.g.name,r.net,rub(r.net),`${r.g.name}, ${r.site}, ${REG[r.region]}: прибыль ${rub(r.net)} при цене ${rub(r.target)}`]),'net')),
         el('div',{class:'panel'},el('h2',{},'Позиций на площадках'),...bars(sites.map(([s,n])=>[s,n,String(n)])),el('p',{class:'soft'},`Всего проверено ${D.rows.length.toLocaleString('ru-RU')} пар «игра и страна» на площадках.`))));
     }
+    const more=q&&leftOut(q,new Set(list.map(r=>r.app)),kind);
+    if(!list.length&&more){out.append(more);return}
     if(!list.length){out.append(empty('Под эти условия ничего не подходит. Сбросьте фильтры, смените страну или уменьшите цель в настройках внизу.'));return}
     if(cards)out.append(legend([['var(--buy)','Закупка'],['var(--fee)','Комиссии'],['var(--none)','Резерв на возвраты'],['var(--net)','Ваша прибыль']]),el('div',{class:'cards'},...blocks.slice(0,shown).map(x=>card(...x))));
     else out.append(sellTable(blocks.slice(0,shown),by));
     if(blocks.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=120;fill()}},`Показать ещё (осталось ${blocks.length-shown})`));
+    if(more)out.append(more);
   }
   const sorter=select('sort','Порядок',Object.entries(SORT).map(([k,v])=>[k,'Порядок: '+v[0]]));
   sorter.onchange=e=>{F.sort=e.target.value;F.up=!!SORT[F.sort][2];again()};
@@ -395,7 +457,7 @@ try{const k=sessionStorage.getItem('elcom-tab');if(Object.hasOwn(TABS,k))tab=k}c
 function draw(){
   TIP.hidden=true;
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k,t])=>el('button',{role:'tab','aria-selected':String(k===tab),onclick:()=>show(k)},t)));
-  $('view').replaceChildren({go,suppliers,sell:()=>market('sell'),check:()=>market('check'),mine,moves,state}[tab]());
+  $('view').replaceChildren({go,leaders,suppliers,sell:()=>market('sell'),check:()=>market('check'),mine,moves,state}[tab]());
 }
 const LABEL={market:'комиссия, %',payout:'вывод, %',spread:'Наценка к курсу ЦБ, %',tax:'Налог, % от цены',risk:'Резерв на возвраты, %',min_margin:'Цель: прибыль от цены, %',min_profit:'Цель: прибыль с продажи, ₽'};
 function settings(){

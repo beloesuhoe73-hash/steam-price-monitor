@@ -42,6 +42,13 @@ class Data:
         self.archive = self.rows('cost-archive.csv')
         self.hot = (set(self.top) | self.mine) & set(self.names)
 
+    def follow(self, leaders):
+        """The weekly top sellers of Steam replace the typed list, their prices are collected first."""
+        if not leaders:
+            return
+        self.top = {app: place for place, app, *_ in leaders['RU']['games']}
+        self.hot |= {app for top in leaders.values() for _, app, *_ in top['games']} & set(self.names)
+
     def rows(self, name):
         if name in ('mine.csv', 'cost-archive.csv') and not (self.root / name).exists():
             return []
@@ -98,6 +105,12 @@ def run_reference(db, data, args):
     if time.time() - store.get(db, 'rates:at', 0) > 6 * 3600:
         store.put(db, 'rates', reference.rates())
         store.put(db, 'rates:at', time.time())
+    if time.time() - store.get(db, 'leaders:at', 0) > 6 * 3600:
+        try:
+            store.put(db, 'leaders', {name: reference.leaders(cc) for name, cc in (('RU', 'RU'), ('WW', ''))})
+            store.put(db, 'leaders:at', time.time())
+        except (Failed, Blocked) as e:      # last week is still worth showing, Steam prices matter more
+            print('top sellers:', type(e).__name__)
     apps = [a for a, in db.execute('SELECT DISTINCT app FROM offers')]
     todo = {}
     for cc in reference.COUNTRIES:
@@ -344,6 +357,7 @@ def main():
     state.mkdir(parents=True, exist_ok=True)
     db = store.connect(state / 'monitor.sqlite')
     seed(db, data)
+    data.follow(store.get(db, 'leaders', None))
     jobs = {**{n: run_supplier(n) for n in SUPPLIERS}, 'GGsel': run_ggsel, 'FunPay': run_funpay,
             'Playerok': run_playerok, 'reference': run_reference}
     only = set(filter(None, args.only.split(',')))
@@ -390,6 +404,7 @@ def main():
     side.result()
     store.snapshot(db, datetime.now(MSK).strftime('%Y-%m-%d'), time.time() - 24 * 3600)
     problems, red = health(db)
+    data.follow(store.get(db, 'leaders', None))
     build.write(db, data, state / 'index.html', problems)
     db.execute('PRAGMA optimize')
     db.close()

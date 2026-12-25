@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import run
+from collectors import reference
 from collectors.suppliers import gengine, skyziro
 from collectors.web import Blocked, Failed, proxy_url
 from core import calc, store
@@ -496,6 +497,118 @@ def test_countries_of_a_game_in_one_block(db, tmp_path):
         assert page.locator('.geo-row').count() == 3 and 'в убыток' in page.locator('.geo-row').last.inner_text()
         rest.click()
         assert page.locator('.geo-row').count() == 2 and not errors
+        browser.close()
+
+
+def steam_answer(*extra):
+    game = lambda place, app, name, **item: dict(rank=place, appid=app, last_week_rank=place + 1, item=dict(name=name, type=0, **item))
+    ranks = [game(1, 730, 'Counter-Strike 2', is_free=True), game(2, 1, 'Example Game'), *(game(i, 1000 + i, f'Game {i}') for i in range(3, 25)), *extra]
+    return dict(response=dict(start_date=1797292800, ranks=ranks))
+
+
+def test_steam_leaders_without_free_games_and_hardware(monkeypatch):
+    deck = dict(rank=30, appid=1675200, item=dict(name='Steam Deck', type=10))
+    monkeypatch.setattr(reference, 'fetch_json', lambda url: steam_answer(deck, dict(rank=31, appid=5), dict(rank=32, appid=6, item=dict(name='New', type=0))))
+    got = reference.leaders('RU')
+    assert got['games'][0] == [2, '1', 'Example Game', 3] and got['games'][-1] == [32, '6', 'New', None] and len(got['games']) == 24
+    for bad in ({}, {'response': {}}, None):
+        monkeypatch.setattr(reference, 'fetch_json', lambda url: bad)
+        with pytest.raises(Failed):
+            reference.leaders('RU')
+
+
+def test_leaders_survive_a_failure_of_steam(db, monkeypatch):
+    monkeypatch.setattr(reference, 'rates', lambda: {'USD': 80})
+    monkeypatch.setattr(reference, 'steam_prices', lambda apps, cc: {})
+    monkeypatch.setattr(reference, 'fetch_json', lambda url: steam_answer())
+    run.run_reference(db, None, None)
+    kept = store.get(db, 'leaders')
+    assert set(kept) == {'RU', 'WW'}
+    store.put(db, 'leaders:at', 0)
+    monkeypatch.setattr(reference, 'fetch_json', lambda url: {})
+    run.run_reference(db, None, None)
+    assert store.get(db, 'leaders') == kept
+
+
+def test_leaders_page(db, tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    cost(db, RU=10)
+    sell(db, 'GGsel', [1300, 1310, 1350])
+    store.save_cost(db, 'G-Engine', [('7', 'main', 'Bought Only', True, {'RU': 5})], NOW)
+    build.write(db, data(), tmp_path / 'empty.html')
+    top = lambda *games: dict(start=1797292800, games=list(games))
+    store.put(db, 'leaders', {'RU': top([2, '1', 'Example Game', 5], [3, '7', 'Bought Only', 3], [9, '8', '<b>Nobody', None]), 'WW': top([4, '8', 'Nobody', 1])})
+    build.write(db, data(), tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'empty.html').as_uri())
+        page.get_by_role('tab', name='Лидеры Steam').click()
+        page.get_by_text('Список лидеров появится после ближайшего сбора').wait_for(timeout=1000)
+        page.goto((tmp_path / 'index.html').as_uri())
+        page.get_by_role('tab', name='Лидеры Steam').click()
+        lines = page.locator('tbody tr').all_inner_texts()
+        assert '15.12–21.12' in page.locator('#view').inner_text()
+        for line, words in zip(lines, (('№2 Example Game', '▲ было №5', '✓ заходить'), ('№3 Bought Only', 'нет конкурентов'), ('№9 <b>Nobody', 'новая в топе', 'нет закупки')), strict=True):
+            assert all(w in line for w in words), line
+        page.get_by_label('только прибыльные').check()
+        assert page.locator('tbody tr').count() == 1
+        page.get_by_role('button', name='Все страны и цены').click()
+        assert page.locator('.game').count() == 1
+        page.get_by_role('tab', name='Лидеры Steam').click()
+        page.get_by_label('только прибыльные').uncheck()
+        page.get_by_role('button', name='Топ мира').click()
+        assert '№4 Nobody' in page.locator('tbody').inner_text() and not errors
+        browser.close()
+
+
+def test_search_always_answers(db, tmp_path):
+    """Signs do not matter, and a game that does not fit the screen is named with the reason."""
+    api = pytest.importorskip('playwright.sync_api')
+    names = {'1': 'Battlefield™ 6', '2': "Baldur's Gate 3", '3': 'Rust', '4': 'The Crust', '5': 'ShredDead', '6': 'Хогвартс. Наследие'}
+    for app, usd, price in (('1', 10, 1300), ('2', 30, 1300), ('3', 10, 1300), ('4', 10, 1400), ('5', 10, 1400), ('6', 10, 1400)):
+        cost(db, app=app, RU=usd)
+        db.execute('UPDATE cost SET edition=? WHERE app=?', (names[app], app))
+        sell(db, 'GGsel', [price, price + 10, price + 50], app=app)
+    db.execute("UPDATE cost SET edition='Hogwarts Legacy' WHERE app='6'")
+    d = data()
+    d.names = names
+    build.write(db, d, tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        field, found = page.get_by_role('searchbox', name='Поиск'), page.locator('.found')
+        for text in ('battlefield 6', 'BATTLEFIELD6', '6 battlefield', '1', 'https://store.steampowered.com/app/1/x'):
+            field.fill(text)
+            assert page.locator('.game').count() == 1 and 'Battlefield' in page.locator('.game').inner_text(), text
+        for text in ('hogwarts legacy', 'хогвартс'):
+            field.fill(text)
+            assert page.locator('.game').count() == 1 and 'Наследие' in page.locator('.game').inner_text(), text
+        page.get_by_role('tab', name='Что продавать').click()
+        field.fill('rust')
+        assert page.locator('.item h3').all_inner_texts() == ['Rust', 'The Crust'] and not found.count()
+        field.fill('baldurs gate')
+        assert not page.locator('.item').count() and 'в убыток' in found.inner_text()
+        found.get_by_role('button').click()
+        assert page.locator('.game').count() == 1 and field.input_value() == 'baldurs gate'
+        page.get_by_role('tab', name='Что продавать').click()
+        field.fill('battlefield')
+        page.get_by_label('Прибыль от, ₽').fill('100000')
+        assert 'скрыта вашими фильтрами' in found.inner_text()
+        found.get_by_role('button').click()
+        assert page.locator('.item').count() == 1
+        field.fill('no such game')
+        page.get_by_text('Такой игры в дашборде нет').wait_for(timeout=1000)
+        for text in ('?', 'red dead'):
+            field.fill(text)
+            assert not page.locator('.item, .found').count(), text
+        field.fill('   ')
+        assert page.locator('.item').count() == 4 and not errors
         browser.close()
 
 

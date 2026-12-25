@@ -468,11 +468,11 @@ def test_page_profit_and_safety(db, tmp_path):
         got = page.evaluate('calc(D.rows[0])')
         # 1299 * (1 - 7.7%) * (1 - 0.1%) - reserve 2% - 10 * 80 * 1.02
         assert got['net'] == pytest.approx(1299 * (.923 * .999 - .02) - 816)
-        assert got['floor'] == pytest.approx(max((816 + 20) / .902077, 816 / .802077)) and got['pass']
+        assert got['zero'] == pytest.approx(816 / .902077) and got['pass']
         # Every ruble of the price is explained, and the name opens the lots of the marketplace.
         assert page.evaluate('costs(calc(D.rows[0])).reduce((s,x)=>s+x[2],0)') == pytest.approx(1299 - got['net'])
         assert [x[0] for x in page.evaluate('costs(calc(D.rows[0]))')] == [
-            'Закупка', 'Комиссия GGsel', 'Платёжный сервис', 'Вывод денег', 'Резерв на возвраты']
+            'Себестоимость', 'Комиссия GGsel', 'Платёжный сервис', 'Вывод денег', 'Резерв на возвраты']
         assert page.evaluate("results('GGsel','SPORE™ - A&B')") == 'https://ggsel.net/search/SPORE%20%2D%20A%26B'
         assert page.evaluate("results('FunPay','Rust','1053')") == 'https://funpay.com/lots/1053/'
         # The first screen: the country and site map leads to the list of positions.
@@ -491,12 +491,54 @@ def test_page_profit_and_safety(db, tmp_path):
         page.get_by_role('button', name='Таблица').click()
         assert page.locator('tbody .geo-row').count() == 1
         page.locator('[data-sort=buy]').click()
-        assert page.locator('th[aria-sort=ascending]').inner_text().startswith('Закупка')
-        page.get_by_label('Прибыль от, ₽').fill('100000')
+        assert page.locator('th[aria-sort=ascending]').inner_text().startswith('Себестоимость')
+        page.get_by_label('Чистая прибыль от, ₽').fill('100000')
         assert page.locator('tbody .geo-row').count() == 0
         page.get_by_role('button', name='Сбросить фильтры').click()
         assert page.locator('tbody .geo-row').count() == 1
         assert not errors and page.evaluate('window.hacked') is None
+        browser.close()
+
+
+def test_any_profit_counts_and_every_expense_is_shown(db, tmp_path):
+    """There is no goal: one ruble left after all expenses is a profit, and a goal saved in the browser is forgotten."""
+    api = pytest.importorskip('playwright.sync_api')
+    for app, usd in (('1', 11.4), ('2', 11.6)):
+        cost(db, app=app, RU=usd)
+        sell(db, 'GGsel', [1041, 1050, 1060], app=app)
+    build.write(db, data(), tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        page.evaluate("localStorage.setItem('elcom3',JSON.stringify({costs:{min_margin:10,min_profit:20,risk:2}}))")
+        page.reload()
+        tiles = page.locator('.game .place:has(.spend)').all_inner_texts()
+        assert len(tiles) == 2 and '✓ в плюс' in tiles[0] and 'в убыток' in tiles[1]
+        for words in ('Цена продажи', '1 040 ₽', 'Себестоимость', '−930 ₽', 'Комиссия GGsel', 'Платёжный сервис', 'Вывод денег', 'Резерв на возвраты', 'Чистая прибыль', '+8 ₽'):
+            assert words in tiles[0].replace('\xa0', ' '), words
+        assert 'цел' not in page.locator('main').inner_text().lower() and page.locator('#fields input').count() == 9
+        assert not errors
+        browser.close()
+
+
+def test_hidden_doubtful_country_does_not_lift_the_game(db, tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    cost(db, app='1', RU=10, KZ=10)
+    cost(db, app='2', RU=10)
+    db.execute("UPDATE cost SET edition='Other' WHERE app='2'")
+    sell(db, 'GGsel', [1000, 1010, 1050], app='1')
+    sell(db, 'GGsel', [9000], app='1', region='KZ')
+    sell(db, 'GGsel', [1200, 1210, 1250], app='2')
+    build.write(db, data(), tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        page.goto((tmp_path / 'index.html').as_uri())
+        page.get_by_role('tab', name='Что продавать').click()
+        assert page.locator('.item h3').all_inner_texts() == ['Other', 'Example Game']
         browser.close()
 
 
@@ -517,7 +559,7 @@ def test_countries_of_a_game_in_one_block(db, tmp_path):
         assert page.locator('.item').count() == 1 and page.locator('.geo[aria-pressed]').count() == 2
         page.get_by_role('button', name='Остальные страны (1): в убыток 1').click()
         page.get_by_role('button', name='Украина').click()
-        assert 'Украина · поставить' in page.locator('.item').inner_text() and '−' in page.locator('.money b.bad').inner_text()
+        assert 'Украина · цена продажи' in page.locator('.item').inner_text() and '−' in page.locator('.money b.bad').inner_text()
         page.get_by_role('button', name='Таблица').click()
         assert page.locator('.group').count() == 1 and page.locator('.geo-row').count() == 2
         rest = page.get_by_role('button', name='Остальные страны (1): в убыток 1')
@@ -585,7 +627,7 @@ def test_leaders_page(db, tmp_path):
         page.goto((tmp_path / 'index.html').as_uri())
         page.get_by_role('tab', name='Лидеры Steam').click()
         lines = page.locator('tbody tr').all_inner_texts()
-        for line, words in zip(lines, (('№2 Example Game', '✓ заходить'), ('№3 Bought Only', 'нет конкурентов'), ('№9 <b>Nobody', 'нет закупки')), strict=True):
+        for line, words in zip(lines, (('№2 Example Game', '✓ в плюс'), ('№3 Bought Only', 'нет конкурентов'), ('№9 <b>Nobody', 'нет закупки')), strict=True):
             assert all(w in line for w in words), line
         page.get_by_label('неликвид').uncheck()
         assert page.locator('tbody tr').count() == 1
@@ -633,7 +675,7 @@ def test_search_always_answers(db, tmp_path):
         found.get_by_role('button').click()
         assert page.locator('.item').count() == 1 and page.get_by_label('неликвид').is_checked()
         field.fill('battlefield')
-        page.get_by_label('Прибыль от, ₽').fill('100000')
+        page.get_by_label('Чистая прибыль от, ₽').fill('100000')
         assert 'скрыта вашими фильтрами' in found.inner_text()
         found.get_by_role('button').click()
         assert page.locator('.item').count() == 1

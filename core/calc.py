@@ -17,7 +17,7 @@ FEES = {
     'Playerok': {'market': 10.0, 'payout': 6.0, 'markup': False, 'guess': True},
     'FunPay': {'market': 9.0, 'payout': 3.0, 'markup': True, 'guess': True},      # the buyer pays the fee on top
 }
-COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0, 'min_margin': 10.0, 'min_profit': 20.0}
+COSTS = {'spread': 2.0, 'tax': 0.0, 'risk': 2.0}
 FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 168}     # hours
 
 COST_DAYS = 7      # an older supplier price is not used at all
@@ -53,12 +53,12 @@ def trust(site_min, sellers, other_min, buy, steam, abroad=None):
 
 
 def pays(row, rate):
-    """The usual goal is met one ruble below the competitor. The page counts the same with the fees set there."""
+    """Worth a fresh look in every run: a good profit one ruble below the competitor. The page itself has no such limit."""
     fee, price = FEES[row['site']], row['price'] - 1
     share = fee['market'] / 100
     left = (1 / (1 + share) if fee['markup'] else 1 - share) * (1 - fee['payout'] / 100) - COSTS['risk'] / 100
     net = price * left - row['usd'] * rate * (1 + COSTS['spread'] / 100)
-    return net >= COSTS['min_profit'] and net >= price * COSTS['min_margin'] / 100
+    return net >= max(20, price * .1)
 
 
 def collect(db, names, mine=(), top=None, now=None):

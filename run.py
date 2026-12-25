@@ -233,7 +233,13 @@ def run_playerok(db, data, args):
     # First the games people already sell elsewhere, then the rest of the catalogue.
     wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
     untried = {a for a, in db.execute("SELECT app FROM targets WHERE site='Playerok' AND tried=0")}
-    todo = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24), share=0 if wanted & untried else 1 / 3)
+    # A competitor may drop the price within hours, so the cards that look profitable take up to half of every run.
+    page = calc.collect(db, data.names)
+    good = {r['app'] for r in page['rows'] if r['site'] == 'Playerok' and r['trust'] != 'check' and calc.pays(r, page['rate'])}
+    late = db.execute("SELECT key, app FROM targets WHERE site='Playerok' AND tried<? ORDER BY tried", (time.time() - 6 * 3600,))
+    first = [x for x in late if x[1] in good][:args.playerok // 2]
+    rest = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24), share=0 if wanted & untried else 1 / 3)
+    todo = (first + [x for x in rest if x not in first])[:args.playerok]
     # The time limit may cut the list short: a mixed order lets both groups move.
     random.shuffle(todo)
     sections = store.get(db, 'Playerok:sections', {})

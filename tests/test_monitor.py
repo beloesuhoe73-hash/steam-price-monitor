@@ -549,6 +549,36 @@ def test_playerok_finishes_important_games_first(db, monkeypatch):
     assert len(set(seen)) == 8
 
 
+def test_playerok_checks_profitable_cards_every_few_hours(db, monkeypatch):
+    d = data(**{str(i): f'Game {i}' for i in range(8)})
+    d.hot = {'5', '6', '7'}
+    run.seed(db, d)
+    for app, price in (('1', 900), ('2', 410)):          # the second one leaves no profit
+        store.save_cost(db, 'SkyZiro', [(app, 'main', f'Game {app}', True, {'RU': 5})])
+        sell(db, 'Playerok', [price, price + 10, price + 20], app=app)
+    with db:
+        db.execute("UPDATE targets SET tried=? WHERE site='Playerok'", (time.time() - 7 * 3600,))
+    monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
+    monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
+    seen = []
+    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section: seen.append(app) or [])
+    run.run_playerok(db, d, args(playerok=4, playerok_minutes=1, playerok_tabs=1))
+    assert seen == ['1']
+
+
+def test_no_answer_about_the_price_means_not_sold_there(db):
+    """Steam keeps the page of the game open in Russia but shows no price, while other countries have one."""
+    cost(db, RU=5, KZ=5)
+    store.save_cost(db, 'G-Engine', [('2', 'main', 'Other', True, {'WW': 5})])
+    for app in '12':
+        sell(db, 'Playerok', [900, 910, 920], app=app)
+    assert rows(db)['1', 'Playerok', 'RU']['trust'] == rows(db)['2', 'Playerok', 'RU']['trust'] == 'good'
+    with db:
+        db.executemany('REPLACE INTO steam VALUES(?,?,?,?,?,?,?)', [(a, 'KZ', 1, 600000, 0, 'KZT', NOW) for a in '12'])
+    found = rows(db)
+    assert found['1', 'Playerok', 'RU']['trust'] == 'fair' and found['2', 'Playerok', 'RU']['trust'] == 'check'
+
+
 def test_playerok_opens_a_hanging_page_again():
     class Page:
         def wait_for_timeout(self, ms):

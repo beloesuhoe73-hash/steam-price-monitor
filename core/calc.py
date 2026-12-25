@@ -22,6 +22,7 @@ FRESH = {'GGsel': 36, 'FunPay': 30, 'Playerok': 168}     # hours
 
 COST_DAYS = 7      # an older supplier price is not used at all
 ARCHIVE = ' (архив)'   # old prices typed in by hand, used only where no live supplier sells
+STEAM = ('RU', 'KZ', 'UA')     # countries whose Steam prices are collected
 WORLD = 'WW'       # one price for every country, the country itself is not confirmed
 
 
@@ -49,6 +50,15 @@ def trust(site_min, sellers, other_min, buy, steam, abroad=None):
     if sellers == 2 or other_min:
         return 'fair', 'мало продавцов'
     return 'check', 'один продавец, сравнить не с чем'
+
+
+def pays(row, rate):
+    """The usual goal is met one ruble below the competitor. The page counts the same with the fees set there."""
+    fee, price = FEES[row['site']], row['price'] - 1
+    share = fee['market'] / 100
+    left = (1 / (1 + share) if fee['markup'] else 1 - share) * (1 - fee['payout'] / 100) - COSTS['risk'] / 100
+    net = price * left - row['usd'] * rate * (1 + COSTS['spread'] / 100)
+    return net >= COSTS['min_profit'] and net >= price * COSTS['min_margin'] / 100
 
 
 def collect(db, names, mine=(), top=None, now=None):
@@ -87,7 +97,8 @@ def collect(db, names, mine=(), top=None, now=None):
         if not prices or not usd or app not in names:
             continue
         s = steam.get((app, region))
-        absent = bool(s) and s[1] is None      # Steam does not sell the game in this country
+        # Steam does not sell the game in this country. It answers with nothing at all when only the page is left there.
+        absent = s[1] is None if s else region in STEAM and any(steam.get((app, c), (0, None))[1] for c in STEAM)
         if absent:
             # Only a price for this very country proves the delivery, even if a worldwide one is lower.
             prices.sort(key=lambda p: p[2] or not p[3] or p[1].endswith(ARCHIVE))

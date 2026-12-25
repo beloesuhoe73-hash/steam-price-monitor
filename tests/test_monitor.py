@@ -549,7 +549,7 @@ def test_playerok_finishes_important_games_first(db, monkeypatch):
     assert len(set(seen)) == 8
 
 
-def test_playerok_checks_profitable_cards_every_few_hours(db, monkeypatch):
+def test_playerok_checks_profitable_cards_in_every_run(db, monkeypatch):
     d = data(**{str(i): f'Game {i}' for i in range(8)})
     d.hot = {'5', '6', '7'}
     run.seed(db, d)
@@ -557,7 +557,7 @@ def test_playerok_checks_profitable_cards_every_few_hours(db, monkeypatch):
         store.save_cost(db, 'SkyZiro', [(app, 'main', f'Game {app}', True, {'RU': 5})])
         sell(db, 'Playerok', [price, price + 10, price + 20], app=app)
     with db:
-        db.execute("UPDATE targets SET tried=? WHERE site='Playerok'", (time.time() - 7 * 3600,))
+        db.execute("UPDATE targets SET tried=? WHERE site='Playerok'", (time.time() - 2 * 3600,))
     monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
     monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
     seen = []
@@ -579,17 +579,54 @@ def test_no_answer_about_the_price_means_not_sold_there(db):
     assert found['1', 'Playerok', 'RU']['trust'] == 'fair' and found['2', 'Playerok', 'RU']['trust'] == 'check'
 
 
-def test_playerok_opens_a_hanging_page_again():
-    class Page:
-        def wait_for_timeout(self, ms):
-            pass
-    site, calls = run.playerok.Site(Page()), []
+class Answers:
+    """A page that gives prepared answers, the last one again and again."""
+    def __init__(self, *answers):
+        self.answers, self.asked = list(answers), []
 
-    def answer(wanted, action, timeout):
-        calls.append(timeout)
-        if len(calls) == 1:
-            raise Failed('page did not load')
-        return {'hasNextPage': False}, []
-    site._answer = answer
-    assert site.lots('steam/games', 'Rust') == ([], True)
-    assert len(calls) == 2
+    def goto(self, *a, **k):
+        return None
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, css):
+        return self
+
+    def inner_text(self, timeout):
+        return 'Playerok'
+
+    def evaluate(self, script, args):
+        self.asked.append(args)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer if isinstance(answer, tuple) else (200, json.dumps(answer))
+
+
+def test_playerok_reads_a_long_list_to_the_end():
+    page = Answers({'id': 'g'}, {'items': [{'slug': 'accounts', 'id': 'a'}, {'slug': 'keys', 'id': 'k'}]},
+                   {'items': [{'id': '1'}, {'id': '2'}], 'hasNextPage': True, 'endCursor': 'next'}, {'items': [{'id': '2'}, {'id': '3'}]})
+    ids = {}
+    site = run.playerok.Site(page, ids)
+    assert [x['id'] for x in site.lots('rust/keys', 'Rust')] == ['1', '2', '3']
+    assert ids == {'rust/keys': ['g', 'k']}
+    first, second = (a[1] for a in page.asked[2:])
+    assert first['filter'] == {'gameIds': ['g'], 'gameCategoryIds': ['k'], 'searchQuery': 'Rust'}
+    assert second['page'] == first['page'] | {'cursor': 'next'}
+
+
+def test_playerok_asks_again_after_a_hanging_answer():
+    ids = {'steam/games': ['g', 'k']}
+    page = Answers(RuntimeError('timeout'), {'items': []})
+    assert run.playerok.Site(page, ids).lots('steam/games', 'Rust') == [] and len(page.asked) == 2
+    for answer, error in ((RuntimeError('timeout'), Failed), ((500, 'oops'), Failed), ((200, '<html>'), Failed),
+                          ((200, '{"items": 1}'), Failed), ((429, ''), Blocked), ((200, '<title>Just a moment</title>'), Blocked)):
+        with pytest.raises(error):
+            run.playerok.Site(Answers(answer), ids).lots('steam/games', 'Rust')
+
+
+def test_playerok_section_that_is_gone():
+    assert run.playerok.Site(Answers((404, ''))).lots('old/keys', 'Old') == []
+    with pytest.raises(Failed):
+        run.playerok.Site(Answers((404, ''))).lots('steam/games', 'Old')

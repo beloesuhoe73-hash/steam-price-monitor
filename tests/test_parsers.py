@@ -167,12 +167,10 @@ def test_playerok_searches_the_own_section_too():
         def lots(self, section, query):
             asked.append((section, query))
             lot = feed(len(asked)) | {'game': {'slug': section.split('/')[0]}, 'category': {'slug': section.split('/')[1]}}
-            return [lot], section == 'steam/games'
+            return [lot]
     rows = playerok.check(Site(), '1', 'Example Game™', 'example/keys')
-    # The common list is complete, the own one is longer than a page.
-    assert asked == [('steam/games', 'Example Game'), ('example/keys', 'Example Game'), ('example/keys', 'Example Game gift'),
-                     ('example/keys', 'Example Game подарок'), ('example/keys', 'Example Game подарком')]
-    assert [r['section'] for r in rows if r['region'] == 'RU'] == ['steam/games'] + ['example/keys'] * 4
+    assert asked == [('steam/games', 'Example Game'), ('example/keys', 'Example Game')]
+    assert [r['section'] for r in rows if r['region'] == 'RU'] == ['steam/games', 'example/keys']
     assert playerok.place(feed(1)) is None and playerok.place({'game': {'slug': 'a?b'}, 'category': {'slug': 'keys'}}) is None
 
 

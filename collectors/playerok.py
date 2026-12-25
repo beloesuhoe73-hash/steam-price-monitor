@@ -1,16 +1,26 @@
-"""Playerok lots through a normal browser page: the site draws its lists with scripts.
+"""Playerok lots through one open browser page, which asks for the lists the same way the site does.
 
 The search over listings answers with titles, prices and sellers at once, so lot pages are not opened."""
+import json
+import random
 import re
-from urllib.parse import quote
 
 from core import text as t
 from .web import Blocked, Failed
 
 SITE = 'Playerok'
 HOST = 'https://playerok.com'
+API = 'https://api.playerok.com'
 FEED = '/v1/catalog/items/category-feed'
 GAMES = '/v1/catalog/games'
+PAGES = 12                                  # of 48 lots, enough for the most popular games
+PAUSE = 400                                 # milliseconds after every answer
+REFUSALS = (401, 403, 429, 503)
+ASK = """async ([url, body]) => {
+  const r = await fetch(url, {credentials: 'omit', signal: AbortSignal.timeout(15000), ...(body && {method: 'POST',
+    body: JSON.stringify(body)}), headers: {'x-catalog-block': 'category', ...(body && {'content-type': 'application/json'})}});
+  return [r.status, await r.text()];
+}"""
 COMMON = 'steam/games'                      # one section for all games
 OTHER = {'drugie-igry', 'drugie-prilozheniya', 'steam'}
 STOP = re.compile(r'captcha|проверка браузера|слишком много запросов|вы не робот|verify you are human|too many requests|'
@@ -56,10 +66,12 @@ def right_game(name, title):
 
 
 class Site:
-    """One open browser page. Every answer is the one the page itself asks for."""
+    """One open page of the site. The lists are asked for the way the page does it, without loading a new page every time."""
 
-    def __init__(self, page):
+    def __init__(self, page, ids=None):
         self.page = page
+        self.ids = {} if ids is None else ids       # {section: [game id, category id]}, shared by the windows
+        self.opened = False
 
     def _check(self):
         try:
@@ -69,82 +81,90 @@ class Site:
         if STOP.search(text[:1200]):
             raise Blocked('browser check')
 
-    def _answer(self, wanted, action, timeout=20000):
-        """JSON the site sends in reply to `action`."""
+    def _open(self):
         try:
-            with self.page.expect_response(wanted, timeout=timeout) as got:
-                r = action()
-                if r is not None and r.status in (401, 403, 429, 503):
-                    raise Blocked('refused')
-        except Blocked:
-            raise
+            r = self.page.goto(f'{HOST}/{COMMON}', wait_until='domcontentloaded', timeout=60000)
         except Exception as e:
-            self._check()
             raise Failed('page did not load') from e
-        if got.value.status in (401, 403, 429, 503):
+        if r is not None and r.status in REFUSALS:
             raise Blocked('refused')
+        self.page.wait_for_timeout(2000)
+        self._check()
+        self.opened = True
+
+    def _ask(self, path, body=None):
+        """JSON of one answer, None when there is no such address."""
+        if not self.opened:
+            self._open()
+        for last in (False, True):
+            try:
+                status, text = self.page.evaluate(ASK, [API + path, body])
+                self.page.wait_for_timeout(PAUSE)
+            except Exception as e:
+                if last:
+                    self._check()
+                    raise Failed('no answer') from e
+                self.page.wait_for_timeout(2000)
+                continue
+            if status in REFUSALS:
+                raise Blocked('refused')
+            if status == 404:
+                return None
+            if status < 500:
+                break
         try:
-            items = got.value.json()['items']
-        except Exception as e:
+            return json.loads(text)
+        except ValueError as e:
+            if STOP.search(text[:3000]):
+                raise Blocked('browser check') from e
             raise Failed('unexpected answer') from e
-        if not isinstance(items, list):
+
+    def _items(self, path, body=None):
+        data = self._ask(path, body)
+        if data is None:
+            return [], {}
+        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
             raise Failed('unexpected answer')
-        return got.value.json(), items
+        return data['items'], data
+
+    def _section_ids(self, section):
+        if section not in self.ids:
+            game, kind = section.split('/')
+            found = self._ask(f'{GAMES}/{game}')
+            kinds, _ = self._items(f'{GAMES}/{game}/game-categories') if found else ([], {})
+            kind = next((c.get('id') for c in kinds if c.get('slug') == kind), None)
+            if not kind:
+                return None         # the section is gone, its address is looked for again once a month
+            self.ids[section] = [found['id'], kind]
+        return self.ids[section]
 
     def lots(self, section, query):
-        """([lot], everything is on the first page)."""
-        def load(timeout):
-            return self._answer(lambda r: FEED in r.url and r.request.method == 'POST', lambda: self.page.goto(
-                f'{HOST}/{section}?searchQuery={quote(query)}', wait_until='commit', timeout=timeout), timeout)
-        try:
-            data, items = load(10000)
-        except Failed:          # now and then the site leaves a page hanging, the second try usually opens
-            self.page.wait_for_timeout(1000)
-            data, items = load(20000)
-        self.page.wait_for_timeout(1000)
-        return items, not data.get('hasNextPage')
-
-    def _search_box(self):
-        """The search line at the top of any page. The home page is opened only when there is none."""
-        box = self.page.locator('input[data-slot=search-input]:visible')
-        for home in (False, True):
-            try:
-                if home:
-                    r = self.page.goto(HOST + '/', wait_until='commit', timeout=60000)
-                    if r is not None and r.status in (401, 403, 429, 503):
-                        raise Blocked('refused')
-                    self.page.wait_for_timeout(2000)
-                elif not box.count():
-                    continue
-                box.first.locator('..').click(timeout=8000)
-                self.page.wait_for_timeout(500)
-                return box
-            except Blocked:
-                raise
-            except Exception:
-                continue
-        self._check()
-        raise Failed('no search box')
+        """All lots of a section that the search finds."""
+        ids = self._section_ids(section)
+        if not ids:
+            if section == COMMON:
+                raise Failed('no common section')
+            return []
+        out, page = {}, {'groups': 8, 'seed': random.randrange(2 ** 32)}
+        for _ in range(PAGES):
+            items, data = self._items(FEED, {'filter': {'gameIds': ids[:1], 'gameCategoryIds': ids[1:], 'searchQuery': query},
+                                             'page': page})
+            out.update((x.get('id') or x.get('slug'), x) for x in items)
+            if not data.get('hasNextPage') or not data.get('endCursor'):
+                break
+            page = page | {'cursor': data['endCursor']}
+        return list(out.values())
 
     def section(self, name):
         """Address of the game's own section, '' when there is none."""
         words = re.sub('[™®©]', '', name).strip()
         # The search is literal: «Baldur's Gate 3» finds nothing while the section is «Baldurs Gate».
         short = re.sub(r"\s+(?:\d+|[IVX]+)$", '', words.split(':')[0]).strip()
-        box = self._search_box()
         for query in dict.fromkeys((words, short)):
-            _, games = self._answer(lambda r: r.url.endswith(GAMES) and query in _asked(r),
-                                    lambda: box.last.fill(query, timeout=5000))
+            games, _ = self._items(GAMES, {'filter': {'name': query}, 'page': {'size': 24}})
             slug = best_section(name, games)
             if slug:
                 return slug + '/keys'
-        return ''
-
-
-def _asked(response):
-    try:
-        return response.request.post_data_json['filter'].get('name') or ''
-    except Exception:
         return ''
 
 
@@ -188,15 +208,7 @@ def offers(app, name, lots, cap=10):
     return list(rows.values())
 
 
-def search(site, section, query):
-    """Lots of one section. A page shows 48 lots at most, so a long list is asked again for gifts only."""
-    lots, complete = site.lots(section, query)
-    for word in () if complete else ('gift', 'подарок', 'подарком'):       # the search does not join the forms of a word
-        lots = lots + site.lots(section, f'{query} {word}')[0]
-    return lots
-
-
 def check(site, app, name, section=''):
     """Gifts of one game from the common Steam section and from its own one."""
     query = re.sub('[™®©]', '', name).strip()
-    return offers(app, name, search(site, COMMON, query) + (search(site, section, query) if section else []))
+    return offers(app, name, site.lots(COMMON, query) + (site.lots(section, query) if section else []))

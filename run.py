@@ -233,16 +233,16 @@ def run_playerok(db, data, args):
     # First the games people already sell elsewhere, then the rest of the catalogue.
     wanted = data.hot | {a for a, in db.execute("SELECT DISTINCT app FROM offers WHERE site IN ('GGsel', 'FunPay')")}
     untried = {a for a, in db.execute("SELECT app FROM targets WHERE site='Playerok' AND tried=0")}
-    # A competitor may drop the price within hours, so the cards that look profitable take up to half of every run.
+    # A competitor may drop the price within hours, so the cards that look profitable are checked in every run.
     page = calc.collect(db, data.names)
     good = {r['app'] for r in page['rows'] if r['site'] == 'Playerok' and r['trust'] != 'check' and calc.pays(r, page['rate'])}
-    late = db.execute("SELECT key, app FROM targets WHERE site='Playerok' AND tried<? ORDER BY tried", (time.time() - 6 * 3600,))
-    first = [x for x in late if x[1] in good][:args.playerok // 2]
-    rest = store.due(db, 'Playerok', wanted, args.playerok, (24, 72, 7 * 24), share=0 if wanted & untried else 1 / 3)
+    late = db.execute("SELECT key, app FROM targets WHERE site='Playerok' AND tried<? ORDER BY tried", (time.time() - .9 * 3600,))
+    first = [x for x in late if x[1] in good][:args.playerok * 2 // 3]
+    rest = store.due(db, 'Playerok', wanted, args.playerok, (6, 24, 72), share=0 if wanted & untried else 1 / 3)
     todo = (first + [x for x in rest if x not in first])[:args.playerok]
     # The time limit may cut the list short: a mixed order lets both groups move.
     random.shuffle(todo)
-    sections = store.get(db, 'Playerok:sections', {})
+    sections, ids = store.get(db, 'Playerok:sections', {}), store.get(db, 'Playerok:ids', {})
     path = db.execute('PRAGMA database_list').fetchone()[2]
     stop = time.monotonic() + args.playerok_minutes * 60
     queue, lock, halt = iter(todo), threading.Lock(), threading.Event()
@@ -254,7 +254,7 @@ def run_playerok(db, data, args):
         try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(channel='chrome')
-                site = playerok.Site(browser.new_page(locale='ru-RU'))
+                site = playerok.Site(browser.new_page(locale='ru-RU'), ids)
                 while time.monotonic() < stop and not halt.is_set():
                     with lock:
                         _, app = next(queue, (None, None))
@@ -274,7 +274,7 @@ def run_playerok(db, data, args):
                             halt.set()
                             raise Failed('many errors in a row') from None
                         site.page.close()
-                        site = playerok.Site(browser.new_page(locale='ru-RU'))
+                        site = playerok.Site(browser.new_page(locale='ru-RU'), ids)
                         continue
                     streak = 0
                     checked += 1
@@ -288,6 +288,7 @@ def run_playerok(db, data, args):
     with ThreadPoolExecutor(args.playerok_tabs) as pool:
         jobs = [pool.submit(tab) for _ in range(args.playerok_tabs)]
     store.put(db, 'Playerok:sections', sections)
+    store.put(db, 'Playerok:ids', ids)
     results = [x.result() for x in jobs]
     total = tuple(sum(r[i] for r in results) for i in range(3))
     return (*total, REFUSED) if halt.is_set() else total
@@ -333,7 +334,7 @@ def main():
     ap.add_argument('--ggsel', type=int, default=900)
     ap.add_argument('--funpay', type=int, default=60)
     ap.add_argument('--funpay-pause', type=float, default=6, help='seconds between pages: the site asks to go slowly')
-    ap.add_argument('--playerok', type=int, default=600)
+    ap.add_argument('--playerok', type=int, default=2500)
     ap.add_argument('--playerok-minutes', type=float, default=25)
     ap.add_argument('--playerok-tabs', type=int, default=2)
     ap.add_argument('--minutes', type=float, default=12, help='time limit of one source')

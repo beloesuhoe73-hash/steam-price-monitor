@@ -460,14 +460,42 @@ def test_page_profit_and_safety(db, tmp_path):
         page.get_by_role('button', name='Вернуть исходные').click()
         page.get_by_role('tab', name='Что продавать').click()
         page.get_by_role('button', name='Таблица').click()
-        assert page.locator('tbody tr').count() == 1
+        assert page.locator('tbody .geo-row').count() == 1
         page.locator('[data-sort=buy]').click()
         assert page.locator('th[aria-sort=ascending]').inner_text().startswith('Закупка')
         page.get_by_label('Прибыль от, ₽').fill('100000')
-        assert page.locator('tbody tr').count() == 0
+        assert page.locator('tbody .geo-row').count() == 0
         page.get_by_role('button', name='Сбросить фильтры').click()
-        assert page.locator('tbody tr').count() == 1
+        assert page.locator('tbody .geo-row').count() == 1
         assert not errors and page.evaluate('window.hacked') is None
+        browser.close()
+
+
+def test_countries_of_a_game_in_one_block(db, tmp_path):
+    """Profitable countries are in sight, the others open with a button, in the table and in a card."""
+    api = pytest.importorskip('playwright.sync_api')
+    cost(db, RU=10, KZ=10, UA=30)
+    for region in ('RU', 'KZ', 'UA'):
+        sell(db, 'GGsel', [1300, 1310, 1350], region=region)
+    build.write(db, data(), tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        page.get_by_role('tab', name='Что продавать').click()
+        assert page.locator('.item').count() == 1 and page.locator('.geo[aria-pressed]').count() == 2
+        page.get_by_role('button', name='Остальные страны (1): в убыток 1').click()
+        page.get_by_role('button', name='Украина').click()
+        assert 'Украина · поставить' in page.locator('.item').inner_text() and '−' in page.locator('.money b.bad').inner_text()
+        page.get_by_role('button', name='Таблица').click()
+        assert page.locator('.group').count() == 1 and page.locator('.geo-row').count() == 2
+        rest = page.get_by_role('button', name='Остальные страны (1): в убыток 1')
+        rest.click()
+        assert page.locator('.geo-row').count() == 3 and 'в убыток' in page.locator('.geo-row').last.inner_text()
+        rest.click()
+        assert page.locator('.geo-row').count() == 2 and not errors
         browser.close()
 
 

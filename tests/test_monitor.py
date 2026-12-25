@@ -243,7 +243,58 @@ def test_queue_order(db):
 
 
 def args(**more):
-    return SimpleNamespace(**{'ggsel': 10, 'funpay': 10, 'funpay_pause': 0, 'playerok': 0, 'minutes': 1, **more})
+    return SimpleNamespace(**{'ggsel': 10, 'ggsel_search': 10, 'ggsel_search_minutes': 1, 'ggsel_threads': 2, 'funpay': 10, 'funpay_pause': 0, 'playerok': 0, 'minutes': 1, **more})
+
+
+def found(lot, name, price, sold=0):
+    return dict(id_goods=lot, name=name, price_wmr=price, cnt_sell=sold, is_active=True, sort=[lot])
+
+
+def keys(db):
+    return {k for k, in db.execute("SELECT key FROM targets WHERE site='GGsel'")}
+
+
+def test_ggsel_search_adds_cards_and_notices_new_prices(db, monkeypatch):
+    d = data()
+    d.ggsel = {'5': '1'}
+    d.names = {'1': 'Example Game'}
+    run.seed(db, d)
+    shelf = [found(5, 'Example Game Steam Gift', 900), found(6, 'Example Game Steam Gift Россия', 800),
+             found(7, 'Example Game Deluxe Edition Steam Gift', 100), found(8, 'Example Game 2 Steam Gift', 90)]
+    whole = [True]
+    monkeypatch.setattr(run.ggsel, 'search', lambda name, pages: (shelf, whole[0]))
+
+    def again():
+        with db:
+            db.execute("UPDATE targets SET tried=0 WHERE site='GGsel search'")
+        return run.run_ggsel_search(db, d, args())
+    assert again() == (1, 2, 0) and keys(db) == {'5', '6'}
+    for key in keys(db):
+        store.finish_target(db, 'GGsel', key, '1', 'priced', True)
+    tried = lambda: dict(db.execute("SELECT key, tried>0 FROM targets WHERE site='GGsel'").fetchall())
+    again()
+    assert tried() == {'5': 1, '6': 1}
+    shelf[1]['price_wmr'] = 700
+    again()
+    assert tried() == {'5': 1, '6': 0}
+    # Not on the first pages: the card may still be there. Not in the whole answer: it is gone. The typed list stays.
+    shelf.clear()
+    whole[0] = False
+    again()
+    assert keys(db) == {'5', '6'}
+    whole[0] = True
+    again()
+    assert keys(db) == {'5'}
+
+
+def test_ggsel_search_stops_when_refused(db, monkeypatch):
+    def no(name, pages):
+        raise Blocked('x')
+    monkeypatch.setattr(run.ggsel, 'search', no)
+    d = data()
+    d.ggsel = {'5': '1'}
+    run.seed(db, d)
+    assert run.run_ggsel_search(db, d, args())[3] == run.REFUSED and keys(db) == {'5'}
 
 
 def test_playerok_queue_starts_again_once_and_keeps_prices(db):

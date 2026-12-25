@@ -240,3 +240,45 @@ def test_every_site_knows_both_names():
 ])
 def test_long_names_of_countries(option, codes):
     assert t.regions(option) == codes
+
+
+def test_ggsel_search_reads_every_page(monkeypatch):
+    asked = []
+
+    def answer(url, data, **kw):
+        asked.append(data.get('search_after'))
+        start = (data.get('search_after') or [0])[0]
+        return {'data': {'items': [{'id_goods': n, 'sort': [n]} for n in range(start + 1, min(start + 60, 130) + 1)]}}
+    monkeypatch.setattr(ggsel, 'fetch_json', answer)
+    monkeypatch.setattr(ggsel.time, 'sleep', lambda s: None)
+    items, whole = ggsel.search('x', 4)
+    assert len(items) == 130 and whole and asked == [None, [60], [120]]
+    assert ggsel.search('x', 2)[1] is False
+    monkeypatch.setattr(ggsel, 'fetch_json', lambda *a, **k: {'data': None})
+    with pytest.raises(ggsel.Failed):
+        ggsel.search('x')
+
+
+def test_ggsel_cards_worth_reading():
+    games = t.Games({'1': 'Example Game', '2': 'Example Game Online', '3': 'Other'}, {'1': 'Пример игры'})
+    card = lambda lot, name, price, sold=0: dict(id_goods=lot, name=name, price_wmr=price, cnt_sell=sold, is_active=True)
+    items = [card(1, 'Example Game Steam Gift', 500), card(2, 'Example Game | STEAM GIFT | АВТО', 400), card(3, 'Пример игры Steam Gift', 450),
+             card(4, 'Example Game Steam Gift Турция', 900), card(5, 'Example Game STEAM РОССИЯ', 990, 77),
+             card(6, 'Example Game Online Steam Gift', 10), card(7, 'Example Game - DLC Steam Gift', 10),
+             card(8, 'Example Game Steam ключ', 10), card(9, 'Example Game 2 Steam Gift', 10)]
+    assert set(ggsel.choose(items, '1', games, 10)) == {'1', '2', '3', '4', '5'}
+    # The best sold one shows the demand, then the cheapest without a country and the cheapest for a country.
+    assert list(ggsel.choose(items, '1', games, 3)) == ['5', '2', '3']
+
+
+@pytest.mark.parametrize('title, label, code', [
+    ('Example Game * STEAM GIFT РОССИЯ АВТОДОСТАВКА', None, 'RU'), ('Example Game STEAM GIFT РФ + СНГ', None, None),
+    ('Example Game STEAM GIFT РОССИЯ', 'Ваш регион', None)])
+def test_ggsel_country_in_a_plain_title(title, label, code):
+    options = [{'label': label, 'required': 1, 'variants': [{'text': 'Да', 'visible': 1, 'modify_value': 0}]}] if label else []
+    record = {'retval': 0, 'product': dict(id=7, is_available=1, name=title, info='', currency='RUB', price=100, options=options, seller={'name': 's'})}
+    if code:
+        assert [r['region'] for r in ggsel.parse(record, '7', '1', 'Example Game')] == [code]
+    else:
+        with pytest.raises(ggsel.Reject, match='country'):
+            ggsel.parse(record, '7', '1', 'Example Game')

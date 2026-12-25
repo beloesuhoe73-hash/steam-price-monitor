@@ -1,11 +1,15 @@
-"""GGsel lots from the public product record."""
+"""GGsel lots from the public product record, found by the public search of the site."""
 import html
 import re
+import time
 
 from core import text as t
-from .web import fetch_json
+from .web import Failed, fetch_json
 
 SITE = 'GGsel'
+SEARCH = 'https://api.ggsel.com/elastic/goods/query'
+GIFTS = 48                                  # the «Гифты» filter of the search page
+PAGE = 60
 
 
 class Reject(Exception):
@@ -16,6 +20,51 @@ def fetch(key):
     if not key.isdigit():
         raise ValueError('bad lot id')
     return fetch_json(f'https://seller.ggsel.com/api_sellers/api/products/{key}/data', timeout=20)
+
+
+def search(query, pages=2):
+    """(every gift the search finds, True when nothing was left out)."""
+    found, after = {}, {}
+    for _ in range(pages):
+        reply = fetch_json(SEARCH, timeout=20, data=dict(
+            search_term=query, limit=PAGE, is_preorders=False, with_filters=False, with_categories=False, sort='sortByRec',
+            content_type_ids=[GIFTS], min_price='', max_price='', currency='RUB', lang='ru', platforms=[], **after))
+        items = (reply.get('data') or {}).get('items') if isinstance(reply, dict) else None
+        if not isinstance(items, list):
+            raise Failed('unexpected answer')
+        found.update((str(x['id_goods']), x) for x in items)
+        time.sleep(.4)
+        if len(items) < PAGE:
+            return list(found.values()), True
+        after = {'search_after': items[-1]['sort']}
+    return list(found.values()), False
+
+
+def choose(items, app, games, cap):
+    """{lot: price} of the cards worth reading: the cheapest for every country named in a title and the best sold ones.
+
+    A popular game has a hundred cards. The price of the search is the lowest option of a card, so a dear card cannot win."""
+    name, groups, fit = games.names[app], {}, []
+    for x in items:
+        title, price = games.retitle(html.unescape(x.get('name') or '')), x.get('price_wmr')
+        tail = t.after_name(name, title)
+        if not price or not x.get('is_active', True) or tail is None or t.tail_edition(tail) == 'other' or t.NOT_GIFT.search(t.norm(title)):
+            continue
+        if games.by_title(title) not in (None, app):        # «Game 2» or another game with a longer name
+            continue
+        fit.append((price, x))
+        groups.setdefault(tuple(sorted(t.title_regions(tail))), []).append((price, str(x['id_goods'])))
+    order = []
+    for codes, cards in groups.items():
+        # A card without a country in the title usually sells to many of them at once.
+        order += [(i // (1 if len(codes) == 1 else 4), price, lot) for i, (price, lot) in enumerate(sorted(cards))]
+    sold = sorted((x for x in fit if x[1].get('cnt_sell')), key=lambda x: -x[1]['cnt_sell'])[:2]
+    chosen = {str(x['id_goods']): price for price, x in sold}
+    for _, price, lot in sorted(order):
+        if len(chosen) >= cap:
+            break
+        chosen[lot] = price
+    return chosen
 
 
 def _change(variant, base):
@@ -108,6 +157,9 @@ def parse(data, key, app, name, also=''):
                 add(codes, base + extra + _change(v, base))
         else:
             code = _fixed_region(title, info)
+            asks = any(re.search('регион|стран|region|country', g.get('label') or '', re.I) for g in a.get('options') or [])
+            if not code and not asks and len(named := t.title_regions(tail)) == 1:      # «Game * STEAM РОССИЯ»
+                code = named[0]
             if not code:
                 raise Reject('country not stated')
             add([code], base + extra)

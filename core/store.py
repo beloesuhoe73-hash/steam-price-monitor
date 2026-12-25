@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS cost_log(
 CREATE TABLE IF NOT EXISTS steam(
     app TEXT, cc TEXT, initial INTEGER, final INTEGER, discount INTEGER, currency TEXT, seen REAL,
     PRIMARY KEY(app, cc)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS cards(lot TEXT PRIMARY KEY, app TEXT, price REAL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS runs(ts REAL, source TEXT, checked INTEGER, priced INTEGER, failed INTEGER, note TEXT);
 """
@@ -56,6 +57,25 @@ def replace_offers(db, site, where, args, rows, now=None):
         db.executemany('REPLACE INTO offers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
             (site, r['lot'], r['app'], r['region'], r['price'], r['seller'], r['url'], r['title'][:160],
              r.get('sales'), r.get('listed'), r.get('trust'), now, r.get('section')) for r in rows])
+
+
+def follow_cards(db, app, chosen, gone, keep):
+    """Cards of one game that the GGsel search has chosen. A new price means that the card must be read again now.
+
+    `gone` are the cards that are not worth reading any more, those from the typed list (`keep`) always stay."""
+    with db:
+        before = dict(db.execute('SELECT lot, price FROM cards WHERE app=?', (app,)))
+        for lot, price in chosen.items():
+            db.execute("INSERT OR IGNORE INTO targets(site, key, app) VALUES('GGsel', ?, ?)", (lot, app))
+            if lot in before and before[lot] != price:
+                db.execute("UPDATE targets SET tried=0 WHERE site='GGsel' AND key=?", (lot,))
+        db.executemany('REPLACE INTO cards VALUES(?,?,?)', [(lot, app, price) for lot, price in chosen.items()])
+        old = [lot for lot in before if lot not in chosen and gone(lot) and lot not in keep]
+        for lot in old:
+            db.execute('DELETE FROM cards WHERE lot=?', (lot,))
+            db.execute("DELETE FROM targets WHERE site='GGsel' AND key=?", (lot,))
+            db.execute("DELETE FROM offers WHERE site='GGsel' AND lot=?", (lot,))
+    return len(chosen.keys() - before.keys())
 
 
 def finish_target(db, site, key, app, state, ok, now=None):

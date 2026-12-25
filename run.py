@@ -9,6 +9,7 @@ import csv
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -181,20 +182,64 @@ def run_supplier(name):
     return job
 
 
+def run_ggsel_search(db, data, args):
+    """New competitor cards and changed prices. The cards themselves are read by run_ggsel."""
+    games = Games(data.names, data.also)
+    with db:
+        db.executemany("INSERT OR IGNORE INTO targets(site, key, app) VALUES('GGsel search', ?, ?)", [(a, a) for a in data.names])
+    todo = store.due(db, 'GGsel search', data.hot, args.ggsel_search, (1.8, 72, 72))
+    stop, checked, found, failed = time.monotonic() + args.ggsel_search_minutes * 60, 0, 0, 0
+
+    def one(target):
+        app = target[1]
+        if app not in data.names or time.monotonic() > stop:
+            return app, None
+        items, whole = [], True
+        try:
+            for name in (data.names[app], data.also.get(app)):
+                if name:
+                    more, full = ggsel.search(re.sub('[™®©]', '', name).strip(), 4 if app in data.hot else 2)
+                    items, whole = items + more, whole and full
+        except (Blocked, Failed) as e:
+            return app, e
+        return app, (items, whole)
+    with ThreadPoolExecutor(args.ggsel_threads) as pool:
+        for i in range(0, len(todo), 60):
+            for app, got in pool.map(one, todo[i:i + 60]):
+                if got is None:
+                    continue
+                if isinstance(got, Blocked):
+                    return checked, found, failed, REFUSED
+                checked += 1
+                if isinstance(got, Failed):
+                    failed += 1
+                    store.finish_target(db, 'GGsel search', app, app, 'error', False)
+                    if failed > 25 and failed > checked / 2:
+                        raise got
+                    continue
+                items, whole = got
+                shown = {str(x['id_goods']) for x in items}
+                chosen = ggsel.choose(items, app, games, 14 if app in data.hot else 5)
+                found += store.follow_cards(db, app, chosen, lambda lot: whole or lot in shown, data.ggsel)
+                store.finish_target(db, 'GGsel search', app, app, 'found' if chosen else 'nothing suitable', True)
+    return checked, found, failed
+
+
 def run_ggsel(db, data, args):
-    todo = store.due(db, 'GGsel', data.hot, args.ggsel, (.9, 12, 72))
+    # The search has just told which prices moved, so the other cards can wait longer.
+    todo = store.due(db, 'GGsel', data.hot, args.ggsel, (12, 24, 96))
     checked = priced = failed = streak = 0
     stop = time.monotonic() + args.minutes * 60
 
     def one(target):
         if time.monotonic() > stop:
             return target, None
-        time.sleep(.5)
+        time.sleep(.3)
         try:
             return target, ggsel.fetch(target[0])
         except (Blocked, Failed) as e:
             return target, e
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(args.ggsel_threads) as pool:
         for i in range(0, len(todo), 60):
             for (key, app), got in pool.map(one, todo[i:i + 60]):
                 if got is None:
@@ -361,13 +406,16 @@ def main():
     ap.add_argument('--data', required=True)
     ap.add_argument('--state', default='state')
     ap.add_argument('--only', default='', help='comma separated sources')
-    ap.add_argument('--ggsel', type=int, default=900)
+    ap.add_argument('--ggsel', type=int, default=9000)
+    ap.add_argument('--ggsel-threads', type=int, default=6)
+    ap.add_argument('--ggsel-search', type=int, default=6000)
+    ap.add_argument('--ggsel-search-minutes', type=float, default=12)
     ap.add_argument('--funpay', type=int, default=60)
     ap.add_argument('--funpay-pause', type=float, default=6, help='seconds between pages: the site asks to go slowly')
     ap.add_argument('--playerok', type=int, default=2500)
     ap.add_argument('--playerok-minutes', type=float, default=25)
     ap.add_argument('--playerok-tabs', type=int, default=2)
-    ap.add_argument('--minutes', type=float, default=12, help='time limit of one source')
+    ap.add_argument('--minutes', type=float, default=27, help='time limit of the GGsel cards')
     args = ap.parse_args()
     data = Data(args.data)
     state = Path(args.state)
@@ -376,7 +424,7 @@ def main():
     data.follow(store.get(db, 'top sellers'))
     data.adopt(db)
     seed(db, data)
-    jobs = {**{n: run_supplier(n) for n in SUPPLIERS}, 'GGsel': run_ggsel, 'FunPay': run_funpay,
+    jobs = {**{n: run_supplier(n) for n in SUPPLIERS}, 'GGsel search': run_ggsel_search, 'GGsel': run_ggsel, 'FunPay': run_funpay,
             'Playerok': run_playerok, 'reference': run_reference}
     only = set(filter(None, args.only.split(',')))
     broken = []
@@ -407,19 +455,22 @@ def main():
         print(name, 'checked %d, with prices %d, errors %d' % result[:3], f'{time.monotonic() - began:.0f}s',
               'refused by the site, pause for an hour' if len(result) > 3 else '', flush=True)
 
-    def slow():
+    def aside(names):
         own = store.connect(state / 'monitor.sqlite')
         try:
-            work('Playerok', own)
+            for name in names:
+                work(name, own)
         finally:
             own.close()
-    # Playerok needs a browser and is the slowest one: it runs next to the other sources.
-    with ThreadPoolExecutor(1) as pool:
-        side = pool.submit(slow)
+    # Playerok needs a browser, GGsel has the most cards: these two run next to the other sources.
+    long = [['Playerok'], ['GGsel search', 'GGsel']]
+    with ThreadPoolExecutor(len(long)) as pool:
+        sides = [pool.submit(aside, names) for names in long]
         for name in jobs:
-            if name != 'Playerok':
+            if name not in sum(long, []):
                 work(name, db)
-    side.result()
+    for side in sides:
+        side.result()
     store.snapshot(db, datetime.now(MSK).strftime('%Y-%m-%d'), time.time() - 24 * 3600)
     problems, red = health(db)
     data.follow(store.get(db, 'top sellers'))

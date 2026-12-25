@@ -43,13 +43,14 @@ def _combined(name, text):
     return None
 
 
-def parse(data, key, app, name):
+def parse(data, key, app, name, also=''):
     a = data.get('product') or {}
     if data.get('retval') != 0 or str(a.get('id')) != key:
         raise ValueError('unexpected record')
     if a.get('is_available') != 1:
         raise Reject('not on sale')
-    title, info = html.unescape(a['name']), a.get('info') or ''
+    retitle = t.renamer({also: name})
+    title, info = retitle(html.unescape(a['name'])), a.get('info') or ''
     tail = t.after_name(name, title)
     if tail is None:
         raise Reject('another game')
@@ -63,7 +64,7 @@ def parse(data, key, app, name):
     region_group = edition_change = None
     combined = []
     for group in a.get('options') or []:
-        variants = [{**v, 'text': html.unescape(v['text'])} for v in group.get('variants') or [] if v.get('visible') == 1 and v.get('rest') != 0]
+        variants = [{**v, 'text': retitle(html.unescape(v['text']))} for v in group.get('variants') or [] if v.get('visible') == 1 and v.get('rest') != 0]
         if not variants:
             continue
         # The label may carry a plain country list: every option names countries.

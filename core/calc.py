@@ -8,7 +8,7 @@ from datetime import date
 from statistics import median
 
 from .store import get
-from .text import REGIONS, base_edition
+from .text import REGIONS, base_edition, norm
 
 # GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro, and 0.1% for a payout in crypto
 # (the owner's figure). The others are estimates to confirm.
@@ -168,20 +168,36 @@ def sources(db, now=None):
 def supplier_prices(db, names, now=None):
     """({app: [(supplier, edition is confirmed, {region: usd})]}, {(supplier, app): edition id}).
 
-    The edition is chosen by its name: the one a supplier marks as main can be a cut or a deluxe one."""
+    The edition is chosen by its name: the one a supplier marks as main can be a cut or a deluxe one. When no name fits
+    («Crimson Desert Enhanced»), the main one is confirmed by the price of the plain game in Steam itself."""
     editions = defaultdict(list)
     for supplier, app, sub, edition, main, prices in db.execute(
             'SELECT supplier, app, sub, edition, main, prices FROM cost WHERE seen>?',
             ((now or time.time()) - COST_DAYS * 86400,)):
         plain = bool(edition and app in names and base_edition(names[app], edition))
         if plain or main:
-            editions[supplier, app].append((plain, main, sub, json.loads(prices)))
+            editions[supplier, app].append((plain, main, sub, json.loads(prices), norm(edition)))
+    unnamed = {key: next(e for e in found if e[1]) for key, found in editions.items() if not any(e[0] for e in found)}
+    official = _steam_usd(db) if unnamed else {}
+    same = {(app, title) for (_, app), (_, _, _, prices, title) in unnamed.items()
+            if len(near := [prices[c] / official[app, c] for c in STEAM if prices.get(c) and official.get((app, c))]) > 1
+            and all(.9 < x < 1.12 for x in near)}
+    for (supplier, app), (_, main, sub, prices, title) in unnamed.items():
+        if (app, title) in same:
+            editions[supplier, app] = [(True, main, sub, prices, title)]
     out, chosen = defaultdict(list), {}
     for (supplier, app), found in editions.items():
-        plain, _, sub, prices = max(found, key=lambda e: (e[0], bool(e[3]), e[1]))
+        plain, _, sub, prices, _ = max(found, key=lambda e: (e[0], bool(e[3]), e[1]))
         chosen[supplier, app] = sub
         out[app].append((supplier, plain, prices))
     return out, chosen
+
+
+def _steam_usd(db):
+    """{(app, country): price in dollars} of the plain game in the Steam store."""
+    rates = get(db, 'rates', {})
+    return {(a, c): p / 100 * rates[cur] / rates['USD'] for a, c, p, cur in
+            db.execute('SELECT app, cc, final, currency FROM steam WHERE final>0') if cur in rates and rates.get('USD')}
 
 
 def closed(suppliers, region):

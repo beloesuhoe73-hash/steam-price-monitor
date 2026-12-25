@@ -1,13 +1,11 @@
 """Reference data: the central bank dollar rate and official Steam store prices."""
-import json
+import html
 import re
 import time
-from urllib.parse import quote
 
 from .web import Failed, fetch, fetch_json
 
 COUNTRIES = {'RU': 'ru', 'KZ': 'kz', 'UA': 'ua'}
-HARDWARE = 10      # Steam Deck and the like
 
 
 def rates():
@@ -22,19 +20,26 @@ def rates():
     return out
 
 
-def leaders(cc):
-    """Weekly top sellers of Steam in one country, '' is the whole world.
-
-    {'start': first day of the week, 'games': [[place, app, name, place a week before or None]]}. Free games and
-    hardware cannot be gifted, they are left out and the places keep their gaps."""
-    ask = json.dumps(dict(country_code=cc, context=dict(language='english', country_code=cc or 'US'), page_start=0, page_count=100))
-    data = fetch_json('https://api.steampowered.com/IStoreTopSellersService/GetWeeklyTopSellers/v1/?input_json=' + quote(ask))
-    answer = (data or {}).get('response') or {}
-    games = [[x['rank'], str(x['appid']), x['item']['name'], x.get('last_week_rank') or None] for x in answer.get('ranks', [])
-             if x.get('appid') and (x.get('item') or {}).get('name') and not x['item'].get('is_free') and x['item'].get('type') != HARDWARE]
-    if len(games) < 20:
+def leaders(which):
+    """The top sellers page of the Steam store as it is now: [[place, app, name]]. Free games and bundles are left out."""
+    out, place = [], 0
+    for start in (0, 100, 200):
+        data = fetch_json(f'https://store.steampowered.com/search/results/?filter={which}&cc=ru&l=english&category1=998'
+                          f'&count=100&start={start}&infinite=1&json=1')
+        found = re.findall(r'<a href="https://store\.steampowered\.com/.*?</a>', (data or {}).get('results_html') or '', re.S)
+        for row in found:
+            place += 1
+            app = re.search(r'data-ds-appid="(\d+)"', row)
+            name = re.search(r'<span class="title">(.*?)</span>', row, re.S)
+            price = re.search(r'data-price-final="(\d+)"', row)
+            if app and name and price and int(price[1]) and app[1] not in {x[1] for x in out}:
+                out.append([place, app[1], html.unescape(name[1]).strip()])
+        if len(found) < 100:
+            break
+        time.sleep(1.6)
+    if len(out) < 20:
         raise Failed('no top sellers')
-    return dict(start=answer.get('start_date'), games=games)
+    return out
 
 
 def steam_prices(apps, cc):

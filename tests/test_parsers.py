@@ -195,3 +195,36 @@ def test_same_name_is_not_guessed():
     ('Red Dead Redemption', '〘✦〙RED DEAD REDEMPTION STANDARD〖✦〗RU〖✦〗STEAM ПОДАРОК', True)])
 def test_title_names_exactly_this_game(name, title, same):
     assert t.names_exactly(name, title) == same
+
+
+@pytest.mark.parametrize('title, english', [
+    ('🎁 Хаус Флиппер 2 | Steam Gift', '🎁 House Flipper 2 | Steam Gift'),
+    ('ХАУС   ФЛИППЕР RU', 'House Flipper RU'),
+    ('Призрак Цусимы: Режиссерская версия', "Ghost of Tsushima DIRECTOR'S CUT"),
+    ('Хаус Флиппера', 'Хаус Флиппера'),
+    ('Rust', 'Rust'),
+])
+def test_russian_names_become_english(title, english):
+    names = {'Хаус Флиппер': 'House Flipper', 'Хаус Флиппер 2': 'House Flipper 2',
+             'Призрак Цусимы: Режиссёрская версия': "Ghost of Tsushima DIRECTOR'S CUT", '': 'x'}
+    assert t.renamer(names)(title) == english
+    assert t.renamer({'': 'x'})(title) == title
+
+
+def test_every_site_knows_both_names():
+    english, russian = "Marvel's Spider-Man 2", 'Marvel Человек-Паук 2'
+    titles = [f'{n} | Steam Gift | Казахстан' for n in (english, russian, russian + ' ключ')]
+    assert len(playerok.offers('1', english, [feed(i, x) for i, x in enumerate(titles)], also=russian)) == 2
+    asked = []
+
+    class Site:
+        def lots(self, section, query):
+            asked.append((section, query))
+            return []
+    playerok.check(Site(), '1', english, 'marvel/keys', russian)
+    assert asked == [('steam/games', english), ('steam/games', russian), ('marvel/keys', english), ('marvel/keys', russian)]
+    record = card(russian + ' Steam Gift', COUNTRIES, group('Издание', variant(russian), variant(russian + ' Deluxe', 50)))
+    assert {r['region'] for r in ggsel.parse(record, '7', '1', english, russian)} == {'RU', 'KZ', 'CIS'}
+    rows = funpay.items(''.join(lot(i, x, region='Казахстан') for i, x in enumerate((russian + ', Казахстан', english + ', Казахстан'))))
+    assert {r['app'] for r in funpay.offers(funpay.MAIN, rows, t.Games({'1': english}, {'1': russian}))} == {'1'}
+    assert len(funpay.offers(funpay.MAIN, rows, t.Games({'1': english}, {'1': russian}))) == 2

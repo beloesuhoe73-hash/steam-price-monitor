@@ -183,7 +183,12 @@ document.addEventListener('scroll',hideTip,{capture:true,passive:true});
 
 /* ---- screens ---- */
 /* Which site and country suits a game. The order of a pair: a proven profit first, then the profit itself. */
-const G={sort:'score',all:false,wide:false};
+const G={sort:'score',good:true,dead:true,wide:false};
+/* Nothing is hidden by itself: a game below the target stays on the page until its own flag is switched off. */
+const shows=r=>r.pass?G.good:G.dead;
+const flags=redraw=>[['good','прибыльные','Проходят вашу цель по прибыли, в том числе с пометкой «проверить»'],['dead','неликвид','Прибыль ниже вашей цели, убыток или игру никто не продаёт']].map(([k,t,tip])=>
+  el('label',{'data-tip':tip},el('input',{type:'checkbox',checked:G[k],onchange:e=>{G[k]=e.target.checked;redraw()}}),t));
+const nothing=()=>empty(G.good||G.dead?'Ничего не нашлось. Смените страну или включите оба флажка: «прибыльные» и «неликвид».':'Включите хотя бы один флажок: «прибыльные» или «неликвид».');
 const sound=r=>r.pass&&r.trust!=='check',name0=s=>s+(S.fees[s].guess?' ≈':'');
 const better=(a,b)=>!b||sound(a)-sound(b)>0||(sound(a)===sound(b)&&((a.trust!=='check')-(b.trust!=='check')||a.net-b.net)>0);
 const verdict=r=>sound(r)?['good','✓ заходить']:r.pass?['warn','! проверить']:r.net>0?['warn','ниже цели']:['bad','в убыток'];
@@ -191,30 +196,30 @@ const inRegion=r=>F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r
 const plus=x=>(x>0?'+':x<0?'−':'')+rub(Math.abs(x));
 /* The search forgives signs, case and accents: "battlefield 6" finds Battlefield™ 6, "baldurs gate" finds Baldur's Gate. A Steam ID or a link to the Steam page works too. */
 const plain=s=>s.replace(/[™®©]/g,'').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,'');
-for(const g of Object.values(D.games))g.keys=[g.name,...g.alt||[]].map(n=>' '+plain(n).split(/\s+/).filter(Boolean).join(' '));
-function finder(){
-  const id=F.q.match(/\/app\/(\d+)/)?.[1]||F.q.trim(),words=plain(F.q).split(/\s+/).filter(Boolean),whole=words.join('');
-  if(!F.q.trim())return null;
+const ALL={...D.games,...Object.fromEntries((D.idle||[]).map(g=>[g.app,g]))};      /* idle: a supplier sells it, nobody offers it */
+for(const g of Object.values(ALL))g.keys=[g.name,...g.alt||[]].map(n=>' '+plain(n).split(/\s+/).filter(Boolean).join(' '));
+function finder(text=F.q){
+  const id=text.match(/\/app\/(\d+)/)?.[1]||text.trim(),words=plain(text).split(/\s+/).filter(Boolean),whole=words.join('');
+  if(!text.trim())return null;
   /* Every word begins a word of the name, or the whole text does with any spaces. A single word may also stand inside a word. */
   const solid=whole&&new RegExp(' '+[...whole].join(' ?'),'u'),place=key=>key.search(solid);
   const fits=key=>words.every(w=>key.includes(' '+w))||place(key)>=0||(words.length===1&&key.includes(whole));
   const rank=key=>key.replaceAll(' ','')===whole?0:place(key)===0?1:place(key)>0?2:3;
-  return {has:app=>app===id||(!!whole&&D.games[app].keys.some(fits)),rank:app=>app===id?0:Math.min(...D.games[app].keys.map(rank))};
+  return {has:app=>app===id||(!!whole&&ALL[app].keys.some(fits)),rank:app=>app===id?0:Math.min(...ALL[app].keys.map(rank))};
 }
 /* A game that was searched for but does not fit the screen is named together with the reason. */
 function leftOut(q,shownApps,kind){
-  const rest=Object.keys(D.games).filter(a=>q.has(a)&&!shownApps.has(a)).sort((a,b)=>q.rank(a)-q.rank(b)||D.games[b].day-D.games[a].day);
-  if(!rest.length)return shownApps.size?null:empty('Такой игры в дашборде нет: у поставщиков нет на неё цены или на площадках не нашлось подходящих предложений. Проверьте название, оно пишется как в Steam, или введите Steam ID.');
+  const rest=Object.keys(ALL).filter(a=>q.has(a)&&!shownApps.has(a)).sort((a,b)=>q.rank(a)-q.rank(b)||(ALL[b].day||0)-(ALL[a].day||0));
+  if(!rest.length)return shownApps.size?null:empty('Такой игры в дашборде нет: ни один поставщик не продаёт её подарком. Проверьте название, оно пишется как в Steam, или введите Steam ID.');
   const by={},some=new Set(rest.slice(0,12));for(const r of D.rows)if(some.has(r.app))(by[r.app]??=[]).push(calc(r));
-  const wide=()=>Object.assign(F,{site:'',mine:false,sale:false,trust:'',net:'',margin:'',day:'',buy:''});
   const line=app=>{
-    const near=by[app].filter(inRegion),list=near.length?near:by[app],here=r=>r.pass&&(kind==='check')===(r.trust==='check'),other=kind==='check'?'sell':'check';
-    const fits=list.filter(here),there=list.filter(r=>r.pass&&!here(r)),best=list.reduce((a,b)=>better(b,a)?b:a),at=`${best.site}, ${REG[best.region]}`;
-    const [say,text,act]=kind!=='go'&&fits.length?['warn',near.length?'скрыта вашими фильтрами':'есть только в других странах',['Показать',()=>{wide();if(!near.length)F.region='all';show(kind)}]]
-      :kind!=='go'&&there.length?['warn',`лежит в разделе «${TABS[other]}»`,['Открыть раздел',()=>{wide();if(!near.length)F.region='all';show(other)}]]
-      :kind==='go'?['warn','есть только в других странах',['Показать',()=>{F.region='all';show('go')}]]
-      :[best.net>0?'warn':'bad',best.net>0?`прибыль ниже вашей цели: лучшая ${plus(best.net)} (${at})`:`в убыток: лучшая ${plus(best.net)} (${at})`,['Все страны и цены',()=>{if(!near.length)F.region='all';show('go');$('view').querySelector('.tools').scrollIntoView()}]];
-    return el('div',{class:'panel found'},art(app,D.games[app].name,'small'),el('div',{},el('b',{},D.games[app].name),el('small',{class:say},text)),el('button',{type:'button',onclick:act[1]},act[0]));
+    const near=(by[app]||[]).filter(inRegion),list=near.length?near:by[app]||[],here=kind==='check'?r=>r.pass&&r.trust==='check':()=>true;
+    const fits=list.some(here),away=!near.length,best=list.length?list.reduce((a,b)=>better(b,a)?b:a):null;
+    const all=()=>{G.good=G.dead=true;if(away)F.region='all';show('go');$('view').querySelector('.tools').scrollIntoView()};
+    const [say,text,act]=!best?['warn','на площадках её никто не продаёт',['Закупка',()=>{G.dead=true;show('go');$('view').querySelector('.tools').scrollIntoView()}]]
+      :fits?['warn',away?'есть только в других странах':'скрыта вашими фильтрами',['Показать',()=>{G.good=G.dead=true;Object.assign(F,{site:'',mine:false,sale:false,trust:'',net:'',margin:'',day:'',buy:''});if(away)F.region='all';show(kind)}]]
+      :[best.net>0?'warn':'bad',(best.pass?best.trust==='check'?'прибыль надо проверить':'проходит цель':best.net>0?'прибыль ниже вашей цели':'в убыток')+`: лучшая ${plus(best.net)} (${best.site}, ${REG[best.region]})`,['Все страны и цены',all]];
+    return el('div',{class:'panel found'},art(app,ALL[app].name,'small'),el('div',{},el('b',{},ALL[app].name),el('small',{class:say},text)),el('button',{type:'button',onclick:act[1]},act[0]));
   };
   return el('div',{},el('h2',{style:'margin-top:18px'},shownApps.size?'Ещё нашлось, но сюда не попало':'Игра есть, но сюда не попала'),...[...some].map(line),rest.length>12?el('p',{class:'soft'},`И ещё ${rest.length-12}. Уточните название.`):null);
 }
@@ -253,23 +258,26 @@ function go(){
     const extra=el('div',{hidden:true}),open=el('button',{type:'button','aria-expanded':'false',onclick:()=>{extra.hidden=!extra.hidden;open.setAttribute('aria-expanded',String(!extra.hidden));if(!extra.childNodes.length)extra.append(detail(games[x.app]))}},'Все страны и поставщики'),b=x.best;
     return el('article',{class:'panel game'},el('div',{class:'who'},art(x.app,x.g.name,'small'),el('div',{},el('b',{},x.g.name),
       el('small',{},`Закупка ${rub(b.buy)}: ${b.supplier} $${b.usd.toFixed(2)}${b.others.map(([n,v])=>`, ${n} $${v.toFixed(2)}`).join('')}`),
-      el('small',{},'Спрос: '+demand(x.g).map(([s,v])=>`${s} ${v}`).join(', ')))),
+      x.away?el('small',{class:'warn'},'В выбранной стране предложений нет, показаны другие'):null,el('small',{},'Спрос: '+demand(x.g).map(([s,v])=>`${s} ${v}`).join(', ')))),
       ...sites.map(s=>tile(s,x.list.filter(r=>r.site===s))),open,extra);
   }
+  const unsold=g=>el('article',{class:'panel game'},el('div',{class:'who'},art(g.app,g.name,'small'),el('div',{},el('b',{},g.name),el('small',{},g.cost.length?'Закупка: '+g.cost.map(([c,v,n])=>`${REG[c]} $${v.toFixed(2)} ${n}`).join(', '):'Для России и соседних стран закупки нет'))),
+    el('div',{class:'place',style:'grid-column:2/-1'},el('span',{class:'tag'},'неликвид'),el('span',{class:'soft'},'На площадках подходящих предложений нет, сравнить цену не с чем.')));
   function fill(){
     const q=finder(),list=[];
     for(const [app,all] of Object.entries(games)){
       const g=D.games[app];if(q&&!q.has(app))continue;
-      const here=all.filter(inRegion);if(!here.length)continue;
+      const near=all.filter(inRegion),away=!near.length,here=away?all:near;
       let best=null;for(const r of here)if(better(r,best))best=r;
-      if(!G.all&&!q&&!sound(best))continue;
-      list.push({app,g,list:here,best,ok:sound(best)});
+      if(away?!G.dead:!shows(best))continue;
+      list.push({app,g,list:here,best,away,ok:!away&&sound(best)});
     }
     const key={score:x=>x.best.score,net:x=>x.best.net,day:x=>x.g.day}[G.sort];
-    list.sort((a,b)=>(q?q.rank(a.app)-q.rank(b.app):0)||b.ok-a.ok||key(b)-key(a)||b.best.net-a.best.net);
-    out.replaceChildren(el('p',{class:'soft'},`Игр: ${list.length}. На плитке: цена на 1 ₽ ниже самого дешёвого конкурента и чистая прибыль с продажи.`),...list.slice(0,shown).map(row));
-    if(!list.length)out.append(q?leftOut(q,new Set(),'go'):empty('Ничего не нашлось. Смените страну или включите «и невыгодные».'));
-    if(list.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=60;fill()}},`Показать ещё (осталось ${list.length-shown})`));
+    list.sort((a,b)=>(q?q.rank(a.app)-q.rank(b.app):0)||b.ok-a.ok||a.away-b.away||key(b)-key(a)||b.best.net-a.best.net);
+    const good=list.filter(x=>x.ok).length,idle=!G.dead?[]:(D.idle||[]).filter(g=>!q||q.has(g.app)).sort((a,b)=>(q?q.rank(a.app)-q.rank(b.app):0)||(a.top||1e9)-(b.top||1e9)||a.name.localeCompare(b.name,'ru')),items=[...list,...idle],dead=idle.length+list.filter(x=>x.away||!x.best.pass).length;
+    out.replaceChildren(el('p',{class:'soft'},`Игр: ${items.length}. Проходят вашу цель: ${good}, надо проверить: ${items.length-good-dead}, неликвид: ${dead}${idle.length?` (из них ${idle.length} на площадках никто не продаёт)`:''}. Прибыльные идут первыми. На плитке: цена на 1 ₽ ниже самого дешёвого конкурента и чистая прибыль с продажи.`),...items.slice(0,shown).map(x=>x.best?row(x):unsold(x)));
+    if(!items.length)out.append(q?leftOut(q,new Set(),'go'):nothing());
+    if(items.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=60;fill()}},`Показать ещё (осталось ${items.length-shown})`));
   }
   const again=()=>{shown=60;fill()},regions=[...new Set(rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
   const select=(label,value,list,set)=>{const s=el('select',{'aria-label':label,onchange:e=>{set(e.target.value);again()}},...list.map(([v,t])=>el('option',{value:v},t)));s.value=value;return s};
@@ -277,34 +285,37 @@ function go(){
     el('input',{type:'search',placeholder:'Игра или Steam ID','aria-label':'Поиск',value:F.q,oninput:e=>{F.q=e.target.value;again()}}),
     select('Страна',F.region,[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])],v=>{F.region=v}),
     select('Порядок игр',G.sort,[['score','Сначала: прибыль × спрос'],['net','Сначала: прибыль'],['day','Сначала: спрос']],v=>{G.sort=v}),
-    el('label',{},el('input',{type:'checkbox',checked:G.all,onchange:e=>{G.all=e.target.checked;again()}}),'и невыгодные')),out);
+    ...flags(again)),out);
   fill();return box;
 }
 /* What people buy in Steam itself, and what each of these games brings us. */
-const L={world:false,good:false};
+const L={world:false,q:''};      /* its own search: a game opened from here must not narrow the list */
 function leaders(){
   const box=el('div'),out=el('div',{id:'leaders'}),top=D.leaders?.[L.world?'WW':'RU'];
   if(!top){box.append(empty('Список лидеров появится после ближайшего сбора цен, он идёт раз в час.'));return box}
-  const day=t=>new Date(t*1000).toLocaleDateString('ru-RU',{timeZone:'UTC',day:'2-digit',month:'2-digit'}),by={};
+  const by={};
   for(const r of D.rows.map(calc))if(inRegion(r))(by[r.app]??=[]).push(r);
-  const list=top.games.map(([place,app,name,last,why])=>{let best=null;for(const r of by[app]||[])if(better(r,best))best=r;return {place,app,name,last,why,best,ok:!!best&&sound(best)}});
+  const list=top.map(([place,app,name,why])=>{let best=null;for(const r of by[app]||[])if(better(r,best))best=r;return {place,app,name,why,best,ok:!!best&&sound(best)}});
   const n=f=>list.filter(f).length,regions=[...new Set(D.rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
-  const NONE={cost:['нет закупки','ни один поставщик её не продаёт'],market:['нет конкурентов','закупка есть, но на площадках не нашлось подходящих предложений']};
-  const moved=x=>x.last==null?'новая в топе':x.last===x.place?'место не изменилось':`${x.last>x.place?'▲':'▼'} было №${x.last}`;
+  const NONE={cost:['нет закупки','ни один поставщик не продаёт её подарком'],market:['нет конкурентов','закупка есть, но на площадках не нашлось подходящих предложений']};
   function line(x){
     const b=x.best,name=el('b',{},`№${x.place} ${x.name}`);
-    if(!b){const [t,w]=x.why?NONE[x.why]:['нет предложений','в выбранной стране цен нет'];return el('tr',{},named(x.app,x.name,moved(x),name),td('—'),td('—'),td('—'),el('td',{class:'l'},el('div',{},el('span',{class:'tag'},t),el('small',{},w))))}
+    if(!b){const [t,w]=x.why?NONE[x.why]:['нет предложений','в выбранной стране цен нет'];return el('tr',{},named(x.app,x.name,'',name),td('—'),td('—'),td('—'),el('td',{class:'l'},el('div',{},el('span',{class:'tag'},t),el('small',{},w))))}
     const v=verdict(b);
-    return el('tr',{},named(x.app,x.name,`${moved(x)} · спрос: ${demand(b.g).map(([s,v])=>s+' '+v).join(', ')}`,name),td(rub(b.buy),`$${b.usd.toFixed(2)} ${b.supplier}`),
+    return el('tr',{},named(x.app,x.name,`Спрос: ${demand(b.g).map(([s,v])=>s+' '+v).join(', ')}`,name),td(rub(b.buy),`$${b.usd.toFixed(2)} ${b.supplier}`),
       td(rub(b.target),el('span',{},`${name0(b.site)} · ${REG[b.region]}`,el('br'),'у ',link(b.url,b.seller),' '+rub(b.price))),td(el('b',{class:b.net>0?'good':'bad'},plus(b.net)),pct(b.margin)+' от цены'),
       el('td',{class:'l'},el('div',{},el('span',{class:'tag '+v[0]},v[1]),b.trust==='check'?el('small',{},b.why):null,el('button',{type:'button',class:'open',onclick:()=>{F.q=x.app;show('go');$('view').querySelector('.tools').scrollIntoView()}},'Все страны и цены'))));
   }
-  const fill=()=>{const some=L.good?list.filter(x=>x.ok):list;out.replaceChildren(some.length?stack([['Игра'],['Закупка'],['Поставить'],['Чистая прибыль'],['Вывод','l']],some.map(line)):empty('В выбранной стране ни один лидер не проходит вашу цель.'))};
+  function fill(){
+    const q=finder(L.q),some=list.filter(x=>(x.best?shows(x.best):G.dead)&&(!q||(ALL[x.app]?q.has(x.app):x.app===L.q.trim()||x.name.toLowerCase().includes(L.q.trim().toLowerCase()))));
+    out.replaceChildren(some.length?stack([['Игра'],['Закупка'],['Поставить'],['Чистая прибыль'],['Вывод','l']],some.slice(0,shown).map(line)):empty(q?'В этом топе такой игры нет. Посмотрите другой топ или раздел «Куда заходить».':'Под эти флажки ни один лидер не подходит. Включите «прибыльные» или «неликвид».'));
+    if(some.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=100;fill()}},`Показать ещё (осталось ${some.length-shown})`));
+  }
   const region=el('select',{'aria-label':'Страна покупателя',onchange:e=>{F.region=e.target.value;draw()}},...[['near','Продаём: Россия и соседи'],['all','Продаём: все страны'],...regions.map(r=>[r,'Продаём: '+REG[r]])].map(([v,t])=>el('option',{value:v},t)));region.value=F.region;
-  box.append(el('p',{class:'soft'},`Что больше всего покупали в самом Steam за неделю ${day(top.start)}–${day(top.start+6*86400)}. Список составляет Steam и обновляет раз в неделю. Бесплатные игры пропущены, поэтому номера идут не подряд. Показано лучшее место для продажи каждой игры.`),
+  box.append(el('p',{class:'soft'},`Лидеры продаж из магазина Steam, как их видно там сейчас: первые 300 мест, снято ${when(D.leaders.at)} по Москве, обновляется с каждым сбором цен. Бесплатные игры пропущены, поэтому номера идут не подряд. Показано лучшее место для продажи каждой игры, даже если прибыли мало или нет.`),
     el('div',{class:'kpis'},kpi(String(n(x=>x.ok)),`из ${list.length} лидеров проходят вашу цель`,true),kpi(String(n(x=>x.best&&!x.ok&&x.best.pass)),'надо проверить цену'),kpi(String(n(x=>x.best&&!x.best.pass)),'прибыль ниже цели или убыток'),kpi(String(n(x=>!x.best)),'нет закупки или цен')),
-    el('div',{class:'tools'},el('div',{class:'seg'},...[['Топ России',false],['Топ мира',true]].map(([t,v])=>el('button',{type:'button','aria-pressed':String(L.world===v),onclick:()=>{L.world=v;draw()}},t))),region,
-      el('label',{},el('input',{type:'checkbox',checked:L.good,onchange:e=>{L.good=e.target.checked;fill()}}),'только прибыльные')),out);
+    el('div',{class:'tools'},el('div',{class:'seg'},...[['Топ России',false],['Топ мира',true]].map(([t,v])=>el('button',{type:'button','aria-pressed':String(L.world===v),onclick:()=>{L.world=v;shown=60;draw()}},t))),el('input',{type:'search',placeholder:'Игра или Steam ID','aria-label':'Поиск',value:L.q,oninput:e=>{L.q=e.target.value;shown=60;fill()}}),region,
+      ...flags(fill)),out);
   fill();return box;
 }
 function suppliers(){
@@ -332,7 +343,7 @@ function card(rows,rest){
   const box=el('div',{class:'in'}),pick=x=>el('button',{type:'button',class:'geo','aria-pressed':String(x===r),onclick:()=>{r=x;draw()}},el('span',{},REG[x.region]),el('span',{},rub(x.target)),el('b',{class:x.net>0?'good':'bad'},plus(x.net)));
   function draw(){
     const down=box.querySelector('.others')?.scrollTop||0;
-    const warn=[r.world?'Цена «весь мир»: страна не подтверждена':null,r.sale?`Закупка по распродаже −${r.sale}%`:null].filter(Boolean),t=rows.includes(r)?TRUST[r.trust]:mark(r);
+    const warn=[r.world?'Цена «весь мир»: страна не подтверждена':null,r.sale?`Закупка по распродаже −${r.sale}%`:null].filter(Boolean),t=rows.includes(r)&&r.pass?TRUST[r.trust]:mark(r);
     box.replaceChildren(el('h3',{},title(r.site,r.g.name,r.section)),
       el('div',{class:'badges'},el('span',{},r.site),r.g.mine?el('span',{},'★ ваш товар'):null,r.g.top?el('span',{},'топ Steam №'+r.g.top):null),
       el('div',{class:'geos'},...(all?rows:rows.slice(0,6)).map(pick),rows.length>6&&!all?el('button',{type:'button',class:'geo soft',onclick:()=>{all=true;draw()}},`Ещё ${countries(rows.length-6)} с прибылью`):null,
@@ -362,7 +373,7 @@ function sellTable(list,by){
   const t=table(heads,[]);t.classList.add('grouped','stack');
   t.querySelector('tbody').replaceWith(...list.map(([rows,rest])=>{
     const r=rows[0],body=el('tbody',{class:'group'},el('tr',{class:'game-row'},el('td',{colSpan:heads.length},el('div',{class:'name'},art(r.app,r.g.name,'small'),el('div',{},title(r.site,r.g.name,r.section),
-      el('small',{},`${about(r)} · ${countries(rows.length)} с прибылью`),el('small',{},'Спрос: '+demand(r.g).map(([s,v])=>`${s} ${v}`).join(', ')))))),...rows.map(x=>line(x,TRUST[x.trust])));
+      el('small',{},`${about(r)} · ${r.pass?countries(rows.length)+' с прибылью':'цель не проходит'}`),el('small',{},'Спрос: '+demand(r.g).map(([s,v])=>`${s} ${v}`).join(', ')))))),...rows.map(x=>line(x,x.pass?TRUST[x.trust]:mark(x))));
     if(rest.length){
       let extra=null;const b=el('button',{type:'button',class:'rest','aria-expanded':'false',onclick:()=>{if(extra){extra.forEach(x=>x.remove());extra=null}else{extra=rest.map(x=>line(x,mark(x)));body.append(...extra)}b.setAttribute('aria-expanded',String(!!extra));b.firstChild.data=extra?'▾ ':'▸ '}},'▸ ',restText(rest));
       body.append(el('tr',{class:'rest-row'},el('td',{colSpan:heads.length},b)));
@@ -372,7 +383,7 @@ function sellTable(list,by){
   return t;
 }
 function market(kind){
-  const every=D.rows.map(calc),whole=groups(every),all=every.filter(r=>r.pass&&(kind==='check')===(r.trust==='check'));
+  const every=D.rows.map(calc),whole=groups(every),main=r=>r.pass&&(kind==='check')===(r.trust==='check'),all=kind==='sell'?every:every.filter(main);
   const regions=[...new Set(D.rows.map(r=>r.region))].sort((a,b)=>REG[a].localeCompare(REG[b],'ru'));
   const box=el('div'),top=el('div'),out=el('div'),again=()=>{shown=60;save('elcom-filter',JSON.stringify(Object.fromEntries(KEEP.map(k=>[k,F[k]]))));fill()};
   const by=key=>{F.up=F.sort===key?!F.up:!!SORT[key][2];F.sort=key;sorter.value=key;again();out.querySelector(`[data-sort=${key}]`)?.focus()};
@@ -385,18 +396,22 @@ function market(kind){
     const q=finder();
     const list=order(all.filter(r=>(!q||q.has(r.app))&&(!F.site||r.site===F.site)&&(F.region==='all'||(F.region==='near'?NEAR.includes(r.region):r.region===F.region))&&(!F.mine||r.g.mine)&&(!F.sale||!r.sale)&&pass(r)));
     if(q)list.sort((a,b)=>q.rank(a.app)-q.rank(b.app));
-    const blocks=[...groups(list)].map(([k,rows])=>[rows,whole.get(k).filter(r=>!rows.includes(r)).sort((a,b)=>b.net-a.net)]);
+    /* A game without a profitable country is shown by its best one. The order by money keeps doubtful profits below the proven ones. */
+    const level=r=>main(r)?0:r.pass?1:r.net>0?2:3,money=['net','margin','score','room'].includes(F.sort)&&!F.up;
+    const blocks=[...groups(list)].map(([k,found])=>{const fit=found.filter(main),rows=fit.length?fit:[found.reduce((a,b)=>better(b,a)?b:a)];return [rows,whole.get(k).filter(r=>!rows.includes(r)).sort((a,b)=>b.net-a.net)]}).filter(([rows])=>kind==='check'||shows(rows[0]));
+    if(kind==='sell'&&money)blocks.sort((a,b)=>(q?q.rank(a[0][0].app)-q.rank(b[0][0].app):0)||level(a[0][0])-level(b[0][0]));
+    const fine=list.filter(main);
     top.replaceChildren();out.replaceChildren();
     if(kind==='sell'){
-      const best=[...groups([...list].sort((a,b)=>b.net-a.net)).values()].map(x=>x[0]),sites=Object.keys(D.fees).map(s=>[s,list.filter(r=>r.site===s).length]);
-      top.append(el('div',{class:'kpis'},kpi(String(list.length),'позиций проходят вашу цель',true),kpi(String(new Set(list.map(r=>r.app)).size),'разных игр'),kpi(best[0]?'+'+rub(best[0].net):'—',best[0]?'лучшая прибыль: '+best[0].g.name:'лучшая прибыль с продажи'),kpi(D.rate?D.rate.toFixed(2)+' ₽':'—','курс ЦБ за доллар')));
-      if(list.length>1)top.append(el('div',{class:'two'},
+      const best=[...groups([...fine].sort((a,b)=>b.net-a.net)).values()].map(x=>x[0]),sites=Object.keys(D.fees).map(s=>[s,fine.filter(r=>r.site===s).length]);
+      top.append(el('div',{class:'kpis'},kpi(String(fine.length),'позиций проходят вашу цель',true),kpi(String(new Set(fine.map(r=>r.app)).size)+' из '+new Set(list.map(r=>r.app)).size,'игр проходят цель'),kpi(best[0]?'+'+rub(best[0].net):'—',best[0]?'лучшая прибыль: '+best[0].g.name:'лучшая прибыль с продажи'),kpi(D.rate?D.rate.toFixed(2)+' ₽':'—','курс ЦБ за доллар')));
+      if(fine.length>1)top.append(el('div',{class:'two'},
         el('div',{class:'panel'},el('h2',{},'Самая большая прибыль с одной продажи'),...bars(best.slice(0,8).map(r=>[r.g.name,r.net,rub(r.net),`${r.g.name}, ${r.site}, ${REG[r.region]}: прибыль ${rub(r.net)} при цене ${rub(r.target)}`]),'net')),
         el('div',{class:'panel'},el('h2',{},'Позиций на площадках'),...bars(sites.map(([s,n])=>[s,n,String(n)])),el('p',{class:'soft'},`Всего проверено ${D.rows.length.toLocaleString('ru-RU')} пар «игра и страна» на площадках.`))));
     }
-    const more=q&&leftOut(q,new Set(list.map(r=>r.app)),kind);
-    if(!list.length&&more){out.append(more);return}
-    if(!list.length){out.append(empty('Под эти условия ничего не подходит. Сбросьте фильтры, смените страну или уменьшите цель в настройках внизу.'));return}
+    const more=q&&leftOut(q,new Set(blocks.map(([rows])=>rows[0].app)),kind);
+    if(!blocks.length&&more){out.append(more);return}
+    if(!blocks.length){out.append(empty('Под эти условия ничего не подходит. Сбросьте фильтры, смените страну или уменьшите цель в настройках внизу.'));return}
     if(cards)out.append(legend([['var(--buy)','Закупка'],['var(--fee)','Комиссии'],['var(--none)','Резерв на возвраты'],['var(--net)','Ваша прибыль']]),el('div',{class:'cards'},...blocks.slice(0,shown).map(x=>card(...x))));
     else out.append(sellTable(blocks.slice(0,shown),by));
     if(blocks.length>shown)out.append(el('button',{class:'more',onclick:()=>{shown+=120;fill()}},`Показать ещё (осталось ${blocks.length-shown})`));
@@ -408,8 +423,8 @@ function market(kind){
     kind==='sell'?el('label',{},'Надёжность',select('trust','Надёжность',[['','любая'],['good','только надёжно'],['fair','только средне']])):null,
     el('button',{type:'button',onclick:()=>{Object.assign(F,{q:'',site:'',region:'near',mine:false,sale:false,trust:'',net:'',margin:'',day:'',buy:''});again();draw()}},'Сбросить фильтры'));
   const search=el('input',{type:'search',placeholder:'Игра или Steam ID',value:F.q,'aria-label':'Поиск',oninput:e=>{F.q=e.target.value;again()}});
-  box.append(el('p',{class:'soft'},kind==='sell'?'Одна игра на площадке — один блок. Сразу видны страны, которые проходят вашу цель по прибыли, остальные раскрываются кнопкой. Цена продажи на 1 ₽ ниже самого дешёвого конкурента.':'Прибыль на бумаге есть, но верить ей рано. Откройте карточку и проверьте сами, прежде чем выставлять.'),top,
-    el('div',{class:'tools'},search,select('site','Площадка',[['','Все площадки'],...Object.keys(D.fees).map(s=>[s,s])]),select('region','Страна',[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])]),sorter,flag('mine','только мои'),flag('sale','без распродаж'),el('div',{class:'seg'},...views)),limits,out);
+  box.append(el('p',{class:'soft'},kind==='sell'?'Здесь все игры: сначала те, что проходят вашу цель, потом с маленькой прибылью и убыточные. Одна игра на площадке — один блок: видны страны с прибылью, остальные раскрываются кнопкой. Цена продажи на 1 ₽ ниже самого дешёвого конкурента.':'Прибыль на бумаге есть, но верить ей рано. Откройте карточку и проверьте сами, прежде чем выставлять.'),top,
+    el('div',{class:'tools'},search,select('site','Площадка',[['','Все площадки'],...Object.keys(D.fees).map(s=>[s,s])]),select('region','Страна',[['near','Россия и соседи'],['all','Все страны'],...regions.map(r=>[r,REG[r]])]),sorter,...(kind==='sell'?flags(again):[]),flag('mine','только мои'),flag('sale','без распродаж'),el('div',{class:'seg'},...views)),limits,out);
   fill();return box;
 }
 function mine(){

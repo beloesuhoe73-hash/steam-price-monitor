@@ -21,7 +21,7 @@ from collectors.suppliers import SUPPLIERS
 from collectors.web import Blocked, Failed
 from core import calc, store
 from core.calc import ARCHIVE
-from core.text import Games
+from core.text import EDITION, Games, norm
 from dashboard import build
 
 MSK = timezone(timedelta(hours=3))
@@ -34,6 +34,7 @@ class Data:
     def __init__(self, root):
         self.root = Path(root)
         self.names = {r['appid']: r['name'].removeprefix("'") for r in self.rows('games.csv')}
+        self.also = {r['appid']: r['also'] for r in self.rows('games.csv') if r.get('also')}     # Russian names
         self.ggsel, self.sections = json.loads((self.root / 'targets.json').read_text('utf8'))
         pairs = (x.split('=') for x in (self.root / 'top-steam.txt').read_text().split())
         self.top = {app: int(place) for place, app in pairs}
@@ -43,11 +44,21 @@ class Data:
         self.hot = (set(self.top) | self.mine) & set(self.names)
 
     def follow(self, leaders):
-        """The weekly top sellers of Steam replace the typed list, their prices are collected first."""
+        """The top sellers of Steam replace the typed list: new ones join the catalogue, prices of the first are collected first."""
         if not leaders:
             return
-        self.top = {app: place for place, app, *_ in leaders['RU']['games']}
-        self.hot |= {app for top in leaders.values() for _, app, *_ in top['games']} & set(self.names)
+        self.top = {app: place for place, app, _ in leaders['RU']}
+        for top in leaders.values():
+            for place, app, name in top:
+                self.names.setdefault(app, name)
+                if place <= 100:
+                    self.hot.add(app)
+
+    def adopt(self, db):
+        """Games the suppliers have started to sell after the catalogue was made."""
+        for app, title in db.execute('SELECT app, edition FROM cost WHERE main=1 ORDER BY supplier DESC'):
+            if title and not EDITION.search(norm(title)):
+                self.names.setdefault(app, title)
 
     def rows(self, name):
         if name in ('mine.csv', 'cost-archive.csv') and not (self.root / name).exists():
@@ -89,6 +100,12 @@ def seed(db, data):
             db.execute("""DELETE FROM offers WHERE site='Playerok' AND region IN ('RU', 'BY')
                 AND (title LIKE '%НЕДОСТУПН%' OR title LIKE '%недоступн%')""")
         store.put(db, 'playerok search', 2)
+    # Games with a Russian name were not recognized under the English one: ask about them again.
+    if store.get(db, 'playerok search', 0) < 3 and data.also:
+        with db:
+            db.executemany("UPDATE targets SET tried=0, ok=0, state='new', fails=0 WHERE app=?", [(a,) for a in data.also])
+        store.put(db, 'Playerok:sections', {a: x for a, x in store.get(db, 'Playerok:sections', {}).items() if a not in data.also})
+        store.put(db, 'playerok search', 3)
     # Until the key of a supplier is installed its old prices are shown, clearly marked as an archive.
     have = {s.removesuffix(ARCHIVE) for s, in db.execute('SELECT DISTINCT supplier FROM cost')}
     games = {}
@@ -105,11 +122,11 @@ def run_reference(db, data, args):
     if time.time() - store.get(db, 'rates:at', 0) > 6 * 3600:
         store.put(db, 'rates', reference.rates())
         store.put(db, 'rates:at', time.time())
-    if time.time() - store.get(db, 'leaders:at', 0) > 6 * 3600:
+    if time.time() - store.get(db, 'top sellers:at', 0) > 1800:
         try:
-            store.put(db, 'leaders', {name: reference.leaders(cc) for name, cc in (('RU', 'RU'), ('WW', ''))})
-            store.put(db, 'leaders:at', time.time())
-        except (Failed, Blocked) as e:      # last week is still worth showing, Steam prices matter more
+            store.put(db, 'top sellers', {'RU': reference.leaders('topsellers'), 'WW': reference.leaders('globaltopsellers')})
+            store.put(db, 'top sellers:at', time.time())
+        except (Failed, Blocked) as e:      # the last list is still worth showing, Steam prices matter more
             print('top sellers:', type(e).__name__)
     apps = [a for a, in db.execute('SELECT DISTINCT app FROM offers')]
     todo = {}
@@ -188,7 +205,7 @@ def run_ggsel(db, data, args):
                 try:
                     if isinstance(got, Failed):
                         raise got
-                    rows, state = ggsel.parse(got, key, app, data.names[app]), 'priced'
+                    rows, state = ggsel.parse(got, key, app, data.names[app], data.also.get(app, '')), 'priced'
                 except ggsel.Reject as e:
                     rows, state = [], str(e)
                 except (Failed, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -205,7 +222,7 @@ def run_ggsel(db, data, args):
 
 
 def run_funpay(db, data, args):
-    games = Games(data.names)
+    games = Games(data.names, data.also)
     todo = [(k, a) for k, a in store.due(db, 'FunPay', data.hot, args.funpay, (6, 18, 48))]
     main = store.get(db, 'FunPay:main', 0) < time.time() - 1.5 * 3600
     checked = priced = failed = 0
@@ -276,7 +293,7 @@ def run_playerok(db, data, args):
                     try:
                         if sections.get(app, ['', 0])[1] < time.time() - 30 * 86400:
                             sections[app] = [site.section(data.names[app]), time.time()]
-                        rows = playerok.check(site, app, data.names[app], sections[app][0])
+                        rows = playerok.check(site, app, data.names[app], sections[app][0], data.also.get(app, ''))
                     except Blocked:
                         halt.set()
                         return checked, priced, failed, REFUSED
@@ -356,8 +373,9 @@ def main():
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
     db = store.connect(state / 'monitor.sqlite')
+    data.follow(store.get(db, 'top sellers'))
+    data.adopt(db)
     seed(db, data)
-    data.follow(store.get(db, 'leaders', None))
     jobs = {**{n: run_supplier(n) for n in SUPPLIERS}, 'GGsel': run_ggsel, 'FunPay': run_funpay,
             'Playerok': run_playerok, 'reference': run_reference}
     only = set(filter(None, args.only.split(',')))
@@ -404,7 +422,8 @@ def main():
     side.result()
     store.snapshot(db, datetime.now(MSK).strftime('%Y-%m-%d'), time.time() - 24 * 3600)
     problems, red = health(db)
-    data.follow(store.get(db, 'leaders', None))
+    data.follow(store.get(db, 'top sellers'))
+    data.adopt(db)
     build.write(db, data, state / 'index.html', problems)
     db.execute('PRAGMA optimize')
     db.close()

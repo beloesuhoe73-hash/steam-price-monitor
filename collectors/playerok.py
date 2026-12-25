@@ -186,15 +186,15 @@ def place(lot):
     return path if game and kind and re.fullmatch(r'[\w-]+/[\w-]+', path) else None
 
 
-def offers(app, name, lots, cap=10):
+def offers(app, name, lots, cap=10, also=''):
     """Confirmed gifts: the cheapest `cap` for every country and all the lots that have been sold, they show the demand."""
-    rows, taken = {}, {}
+    rows, taken, retitle = {}, {}, t.renamer({also: name})
     for x in sorted((x for x in lots if isinstance(x.get('price'), (int, float)) and x['price'] > 0), key=lambda x: x['price']):
         seller = (x.get('seller') or {}).get('username')
         if not seller or not re.fullmatch(r'[a-f0-9]{12}-[\w-]+', x.get('slug') or ''):
             continue
         try:
-            codes = countries(name, x.get('name') or '')
+            codes = countries(name, retitle(x.get('name') or ''))
         except Skip:
             continue
         for code in codes:
@@ -208,7 +208,8 @@ def offers(app, name, lots, cap=10):
     return list(rows.values())
 
 
-def check(site, app, name, section=''):
-    """Gifts of one game from the common Steam section and from its own one."""
-    query = re.sub('[™®©]', '', name).strip()
-    return offers(app, name, site.lots(COMMON, query) + (site.lots(section, query) if section else []))
+def check(site, app, name, section='', also=''):
+    """Gifts of one game from the common Steam section and from its own one. `also` is its Russian name."""
+    queries = [re.sub('[™®©]', '', x).strip() for x in (name, also) if x]
+    places = [COMMON, section] if section else [COMMON]
+    return offers(app, name, [lot for place in places for query in queries for lot in site.lots(place, query)], also=also)

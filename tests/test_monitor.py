@@ -23,7 +23,7 @@ def db(tmp_path):
 
 
 def data(**names):
-    return SimpleNamespace(names=names or {'1': 'Example Game', '2': 'Other'}, mine={'1'}, top={'1': 5}, hot={'1'}, listings=[
+    return SimpleNamespace(names=names or {'1': 'Example Game', '2': 'Other'}, mine={'1'}, top={'1': 5}, hot={'1'}, also={}, listings=[
         {'ggsel': '10', 'appid': '1', 'game': 'Example Game', 'edition': ''}], ggsel={}, sections={}, archive=[])
 
 
@@ -259,6 +259,34 @@ def test_playerok_queue_starts_again_once_and_keeps_prices(db):
     assert db.execute('SELECT count(*) FROM offers').fetchone()[0] == 1
 
 
+def test_games_with_a_russian_name_are_asked_about_again_once(db):
+    d = data()
+    run.seed(db, d)
+    for app in ('1', '2'):
+        store.finish_target(db, 'Playerok', app, app, 'nothing suitable', True)
+    store.put(db, 'Playerok:sections', {'1': ['', NOW], '2': ['x/keys', NOW]})
+    store.put(db, 'playerok search', 2)
+    d.also = {'1': 'Пример игры'}
+    run.seed(db, d)
+    states = lambda: dict(db.execute("SELECT app, state FROM targets WHERE site='Playerok'").fetchall())
+    assert states() == {'1': 'new', '2': 'nothing suitable'} and set(store.get(db, 'Playerok:sections')) == {'2'}
+    store.finish_target(db, 'Playerok', '1', '1', 'priced', True)
+    run.seed(db, d)
+    assert states()['1'] == 'priced'
+
+
+@pytest.mark.parametrize('ru, kz, sure', [(3360, 3360, True), (2400, 3360, False), (3360, None, False)])
+def test_edition_with_another_title_is_confirmed_by_the_steam_price(db, ru, kz, sure):
+    """«Crimson Desert Enhanced» costs as much as the plain game in Steam. One matching country may be a coincidence."""
+    for supplier, usd in (('SkyZiro', {'RU': 42, 'KZ': 42}), ('G-Engine', {'WW': 41})):
+        store.save_cost(db, supplier, [('1', 'main', 'Example Game Enhanced', True, usd), ('1', 'x', 'Example Game Deluxe Edition', False, usd)], NOW)
+    store.put(db, 'rates', {'USD': 80, 'RUB': 1})
+    db.executemany('REPLACE INTO steam VALUES(?,?,?,?,?,?,?)', [
+        ('1', cc, x * 100, x * 100, 0, 'RUB', NOW) for cc, x in (('RU', ru), ('KZ', kz)) if x])
+    got = calc.supplier_prices(db, {'1': 'Example Game'}, NOW)[0]['1']
+    assert {name: ok for name, ok, _ in got} == {'SkyZiro': sure, 'G-Engine': sure}
+
+
 class FakeBrowser:
     """Stands for playwright, its browser and its page."""
     def __enter__(self):
@@ -279,7 +307,7 @@ def test_playerok_tabs_share_one_queue(db, monkeypatch, bad, expected):
     monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: 'x/keys')
     seen = []
 
-    def check(site, app, name, section):
+    def check(site, app, name, section, also):
         seen.append(app)
         time.sleep(.002)
         if bad:
@@ -306,7 +334,7 @@ def test_playerok_goes_on_after_a_stuck_page(db, monkeypatch):
     monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
     monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
 
-    def check(site, app, name, section):
+    def check(site, app, name, section, also):
         if app in ('3', '9'):
             raise Stuck('30000ms exceeded')
         return []
@@ -500,34 +528,38 @@ def test_countries_of_a_game_in_one_block(db, tmp_path):
         browser.close()
 
 
-def steam_answer(*extra):
-    game = lambda place, app, name, **item: dict(rank=place, appid=app, last_week_rank=place + 1, item=dict(name=name, type=0, **item))
-    ranks = [game(1, 730, 'Counter-Strike 2', is_free=True), game(2, 1, 'Example Game'), *(game(i, 1000 + i, f'Game {i}') for i in range(3, 25)), *extra]
-    return dict(response=dict(start_date=1797292800, ranks=ranks))
+def steam_answer(url):
+    """130 places of the store page: a free game, a bundle of two and a repeated game among them."""
+    start = int(url.split('start=')[1].split('&')[0])
+    row = lambda n: (f'<a href="https://store.steampowered.com/app/{n}/" data-ds-appid="{"1,2" if n == 5 else 1002 if n == 7 else 1000 + n}">'
+                     f'<span class="title">Tom &amp; Jerry {n}</span><div data-price-final="{0 if n == 1 else 500}"></div></a>')
+    return {'results_html': '\n'.join(row(n) for n in range(start + 1, min(start + 100, 130) + 1))}
 
 
 def test_steam_leaders_without_free_games_and_hardware(monkeypatch):
-    deck = dict(rank=30, appid=1675200, item=dict(name='Steam Deck', type=10))
-    monkeypatch.setattr(reference, 'fetch_json', lambda url: steam_answer(deck, dict(rank=31, appid=5), dict(rank=32, appid=6, item=dict(name='New', type=0))))
-    got = reference.leaders('RU')
-    assert got['games'][0] == [2, '1', 'Example Game', 3] and got['games'][-1] == [32, '6', 'New', None] and len(got['games']) == 24
-    for bad in ({}, {'response': {}}, None):
+    monkeypatch.setattr(reference.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(reference, 'fetch_json', lambda url: steam_answer(url))
+    got = reference.leaders('topsellers')
+    assert got[0] == [2, '1002', 'Tom & Jerry 2'] and got[-1] == [130, '1130', 'Tom & Jerry 130']
+    assert len(got) == 127 and not {1, 5, 7} & {x[0] for x in got}
+    for bad in ({}, {'results_html': ''}, None):
         monkeypatch.setattr(reference, 'fetch_json', lambda url: bad)
         with pytest.raises(Failed):
-            reference.leaders('RU')
+            reference.leaders('topsellers')
 
 
 def test_leaders_survive_a_failure_of_steam(db, monkeypatch):
     monkeypatch.setattr(reference, 'rates', lambda: {'USD': 80})
     monkeypatch.setattr(reference, 'steam_prices', lambda apps, cc: {})
-    monkeypatch.setattr(reference, 'fetch_json', lambda url: steam_answer())
+    monkeypatch.setattr(reference.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(reference, 'fetch_json', steam_answer)
     run.run_reference(db, None, None)
-    kept = store.get(db, 'leaders')
+    kept = store.get(db, 'top sellers')
     assert set(kept) == {'RU', 'WW'}
-    store.put(db, 'leaders:at', 0)
+    store.put(db, 'top sellers:at', 0)
     monkeypatch.setattr(reference, 'fetch_json', lambda url: {})
     run.run_reference(db, None, None)
-    assert store.get(db, 'leaders') == kept
+    assert store.get(db, 'top sellers') == kept
 
 
 def test_leaders_page(db, tmp_path):
@@ -536,9 +568,12 @@ def test_leaders_page(db, tmp_path):
     sell(db, 'GGsel', [1300, 1310, 1350])
     store.save_cost(db, 'G-Engine', [('7', 'main', 'Bought Only', True, {'RU': 5})], NOW)
     build.write(db, data(), tmp_path / 'empty.html')
-    top = lambda *games: dict(start=1797292800, games=list(games))
-    store.put(db, 'leaders', {'RU': top([2, '1', 'Example Game', 5], [3, '7', 'Bought Only', 3], [9, '8', '<b>Nobody', None]), 'WW': top([4, '8', 'Nobody', 1])})
-    build.write(db, data(), tmp_path / 'index.html')
+    store.put(db, 'top sellers', {'RU': [[2, '1', 'Example Game'], [3, '7', 'Bought Only'], [9, '8', '<b>Nobody']], 'WW': [[4, '8', 'Nobody']]})
+    store.put(db, 'top sellers:at', NOW)
+    d = data()
+    run.Data.follow(d, store.get(db, 'top sellers'))
+    assert d.names['7'] == 'Bought Only' and d.hot >= {'1', '7', '8'} and d.top == {'1': 2, '7': 3, '8': 9}
+    build.write(db, d, tmp_path / 'index.html')
     with api.sync_playwright() as pw:
         browser = pw.chromium.launch(channel='chrome')
         page = browser.new_page()
@@ -550,15 +585,14 @@ def test_leaders_page(db, tmp_path):
         page.goto((tmp_path / 'index.html').as_uri())
         page.get_by_role('tab', name='Лидеры Steam').click()
         lines = page.locator('tbody tr').all_inner_texts()
-        assert '15.12–21.12' in page.locator('#view').inner_text()
-        for line, words in zip(lines, (('№2 Example Game', '▲ было №5', '✓ заходить'), ('№3 Bought Only', 'нет конкурентов'), ('№9 <b>Nobody', 'новая в топе', 'нет закупки')), strict=True):
+        for line, words in zip(lines, (('№2 Example Game', '✓ заходить'), ('№3 Bought Only', 'нет конкурентов'), ('№9 <b>Nobody', 'нет закупки')), strict=True):
             assert all(w in line for w in words), line
-        page.get_by_label('только прибыльные').check()
+        page.get_by_label('неликвид').uncheck()
         assert page.locator('tbody tr').count() == 1
         page.get_by_role('button', name='Все страны и цены').click()
         assert page.locator('.game').count() == 1
         page.get_by_role('tab', name='Лидеры Steam').click()
-        page.get_by_label('только прибыльные').uncheck()
+        page.get_by_label('неликвид').check()
         page.get_by_role('button', name='Топ мира').click()
         assert '№4 Nobody' in page.locator('tbody').inner_text() and not errors
         browser.close()
@@ -593,10 +627,11 @@ def test_search_always_answers(db, tmp_path):
         field.fill('rust')
         assert page.locator('.item h3').all_inner_texts() == ['Rust', 'The Crust'] and not found.count()
         field.fill('baldurs gate')
-        assert not page.locator('.item').count() and 'в убыток' in found.inner_text()
+        assert page.locator('.item').count() == 1 and not found.count()
+        page.get_by_label('неликвид').uncheck()
+        assert not page.locator('.item').count() and 'скрыта вашими фильтрами' in found.inner_text()
         found.get_by_role('button').click()
-        assert page.locator('.game').count() == 1 and field.input_value() == 'baldurs gate'
-        page.get_by_role('tab', name='Что продавать').click()
+        assert page.locator('.item').count() == 1 and page.get_by_label('неликвид').is_checked()
         field.fill('battlefield')
         page.get_by_label('Прибыль от, ₽').fill('100000')
         assert 'скрыта вашими фильтрами' in found.inner_text()
@@ -608,8 +643,54 @@ def test_search_always_answers(db, tmp_path):
             field.fill(text)
             assert not page.locator('.item, .found').count(), text
         field.fill('   ')
-        assert page.locator('.item').count() == 4 and not errors
+        assert page.locator('.item').count() == 6 and not errors
         browser.close()
+
+
+def test_games_without_profit_have_their_own_flag(db, tmp_path):
+    """Nothing disappears by itself: loss-making games and those nobody offers are listed after the profitable ones."""
+    api = pytest.importorskip('playwright.sync_api')
+    for app, usd in (('1', 10), ('2', 30), ('3', 10)):
+        cost(db, app=app, RU=usd)
+    cost(db, app='4', US=10)
+    for app, region in (('1', 'RU'), ('2', 'RU'), ('4', 'US')):
+        sell(db, 'GGsel', [1300, 1310, 1350], app=app, region=region)
+    d = data()
+    d.names = {'1': 'Profit', '2': 'Loss', '3': 'Unsold', '4': 'Far away'}
+    build.write(db, d, tmp_path / 'index.html')
+    with api.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto((tmp_path / 'index.html').as_uri())
+        page.get_by_role('tab', name='Куда заходить').click()
+        names = lambda: page.locator('.game .who b').all_inner_texts()
+        good, dead = page.get_by_label('прибыльные', exact=True), page.get_by_label('неликвид')
+        assert good.is_checked() and dead.is_checked()
+        assert names() == ['Profit', 'Loss', 'Far away', 'Unsold']
+        good.uncheck()
+        assert names() == ['Loss', 'Far away', 'Unsold']
+        page.get_by_role('tab', name='Что продавать').click()
+        assert page.locator('.item h3').all_inner_texts() == ['Loss']
+        good.check()
+        assert page.locator('.item h3').all_inner_texts() == ['Profit', 'Loss']
+        dead.uncheck()
+        assert page.locator('.item h3').all_inner_texts() == ['Profit']
+        page.get_by_role('tab', name='Куда заходить').click()
+        assert names() == ['Profit']
+        good.uncheck()
+        page.get_by_text('Включите хотя бы один флажок').wait_for(timeout=1000)
+        assert not errors
+        browser.close()
+
+
+def test_new_games_of_suppliers_join_the_catalogue(db):
+    store.save_cost(db, 'SkyZiro', [('7', 'main', 'New Game', True, {'RU': 5}), ('8', 'main', 'Other Deluxe Edition', True, {'RU': 5}), ('1', 'main', 'Renamed', True, {'RU': 5})], NOW)
+    d = run.Data.__new__(run.Data)
+    d.names = {'1': 'Example Game'}
+    d.adopt(db)
+    assert d.names == {'1': 'Example Game', '7': 'New Game'}
 
 
 def test_changes_between_days(db):
@@ -682,7 +763,7 @@ def test_playerok_finishes_important_games_first(db, monkeypatch):
     monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
     monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
     seen = []
-    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section: seen.append(app) or [])
+    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section, also: seen.append(app) or [])
     small = args(playerok=4, playerok_minutes=1, playerok_tabs=1)
     run.run_playerok(db, d, small)
     assert set(seen) == d.hot
@@ -702,7 +783,7 @@ def test_playerok_checks_profitable_cards_in_every_run(db, monkeypatch):
     monkeypatch.setattr('playwright.sync_api.sync_playwright', FakeBrowser)
     monkeypatch.setattr(run.playerok.Site, 'section', lambda self, name: '')
     seen = []
-    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section: seen.append(app) or [])
+    monkeypatch.setattr(run.playerok, 'check', lambda site, app, name, section, also: seen.append(app) or [])
     run.run_playerok(db, d, args(playerok=4, playerok_minutes=1, playerok_tabs=1))
     assert seen == ['1']
 

@@ -113,6 +113,17 @@ LEAD = re.compile(
 SEQUEL = re.compile(r'^(?:\d{1,4}|i{2,3}|iv|vi{0,3}|ix|x)(?: |$)')
 
 
+def renamer(names):
+    """Function that puts the English name of a game instead of the Russian one: {russian: english}."""
+    found = {''.join(norm(ru).split()): en for ru, en in names.items() if ru and norm(ru)}
+    if not found:
+        return lambda title: title
+    words = sorted((norm(ru).split() for ru in names if ru and norm(ru)), key=lambda w: -len(' '.join(w)))
+    any_name = re.compile(r'(?<!\w)(?:%s)(?!\w)' % '|'.join(
+        r'[\W_]*'.join(re.escape(x).replace('е', '[её]') for x in w) for w in words), re.I)
+    return lambda title: any_name.sub(lambda m: found[''.join(norm(m[0]).split())], title)
+
+
 def after_name(name, title):
     """Text after the game name, or None if the title is about something else.
 
@@ -189,8 +200,9 @@ def says_gift(title, body=''):
 class Games:
     """Catalogue index: exact names first, then the longest matching name."""
 
-    def __init__(self, names):
+    def __init__(self, names, also=None):
         self.names = dict(names)
+        self.retitle = renamer({ru: self.names[app] for app, ru in (also or {}).items() if app in self.names})
         self.exact, self.first = {}, {}
         for app, name in self.names.items():
             n = norm(name)

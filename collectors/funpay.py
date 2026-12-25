@@ -51,6 +51,7 @@ def offers(section, rows, games, app=None):
         title = r['title']
         for value in reversed(list(a.values())):
             title = re.sub(r',\s*' + re.escape(value) + r'\s*$', '', title, flags=re.I)
+        title = games.retitle(title)
         if t.NOT_GIFT.search(t.norm(title)):
             continue
         if section == MAIN:
@@ -70,7 +71,7 @@ def offers(section, rows, games, app=None):
                     continue
             elif not t.says_gift(title):
                 continue
-            found = games.by_name(a['game']) if 'game' in a else app
+            found = games.by_name(games.retitle(a['game'])) if 'game' in a else app
             if not found:
                 continue
             name, words = t.norm(games.names[found]), t.norm(title)

@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from statistics import median
 
+from .store import get
 from .text import REGIONS, base_edition
 
 # GGsel: 5% category + 2.7% payment, the usual rate shown by SkyZiro, and 0.1% for a payout in crypto
@@ -60,11 +61,11 @@ def collect(db, names, mine=(), top=None, now=None):
     per_day = defaultdict(dict)      # {game: {site: sales a day}}, a site is there only when it shows its sales
     seen_lot = set()
     recent = _recent_sales(db)
-    for site, lot, app, region, price, seller, url, sales, listed, seen in db.execute(
-            'SELECT site, lot, app, region, price, seller, url, sales, listed, seen FROM offers'):
+    for site, lot, app, region, price, seller, url, sales, listed, seen, section in db.execute(
+            'SELECT site, lot, app, region, price, seller, url, sales, listed, seen, section FROM offers'):
         if now - seen > FRESH[site] * 3600:
             continue
-        offers[app, region][site].append((price / 100, seller, url, seen, lot))
+        offers[app, region][site].append((price / 100, seller, url, seen, lot, section or ''))
         if sales is not None and (site, lot, app) not in seen_lot:
             seen_lot.add((site, lot, app))
             per_day[app][site] = per_day[app].get(site, 0) + (recent.get(lot, _average(sales, listed, now)) if sales else 0)
@@ -75,6 +76,7 @@ def collect(db, names, mine=(), top=None, now=None):
         'SELECT supplier, app, sub, region, MAX(usd) FROM cost_log WHERE ts>? GROUP BY 1, 2, 3, 4',
         (now - 60 * 86400,)) if chosen.get((s, a)) == sub}
 
+    own = get(db, 'Playerok:sections', {})
     low = defaultdict(dict)
     for (app, region), sites in offers.items():
         low[app][region] = min(lot[0] for lots in sites.values() for lot in lots)
@@ -124,7 +126,9 @@ def collect(db, names, mine=(), top=None, now=None):
                 price=first[0], seller=first[1], url=first[2], seen=round(first[3]), sellers=len(ladder),
                 next=ladder[1] if len(ladder) > 1 else None, other=min(others) if others else None,
                 steam=round(steam_rub) if steam_rub else None, sale=discount, trust=level, why=why,
-                section=first[4].split(':')[0] if site == 'FunPay' else None))
+                # An older Playerok lot has no section of its own yet: most gifts are in the section of the game.
+                section=first[4].split(':')[0] if site == 'FunPay' else
+                (first[5] or own.get(app, [''])[0] or None) if site == 'Playerok' else None))
     apps = {r['app'] for r in rows}
     games = {a: dict(name=names[a], day=round(sum(per_day[a].values()), 3),
                      sold={s: round(v, 3) for s, v in per_day[a].items()}, top=top.get(a), mine=a in mine) for a in apps}

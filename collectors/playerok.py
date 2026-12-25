@@ -159,6 +159,13 @@ def best_section(name, games):
     return max(found)[1] if found else ''
 
 
+def place(lot):
+    """The section a buyer finds this lot in."""
+    game, kind = ((lot.get(k) or {}).get('slug') for k in ('game', 'category'))
+    path = f'{game}/{kind}'
+    return path if game and kind and re.fullmatch(r'[\w-]+/[\w-]+', path) else None
+
+
 def offers(app, name, lots, cap=10):
     """Confirmed gifts: the cheapest `cap` for every country and all the lots that have been sold, they show the demand."""
     rows, taken = {}, {}
@@ -177,18 +184,19 @@ def offers(app, name, lots, cap=10):
                 continue
             taken[code] = taken.get(code, 0) + 1
             rows[lot, code] = dict(lot=lot, app=app, region=code, price=round(x['price'] * 100), seller=seller,
-                                   url=f"{HOST}/products/{x['slug']}", title=x['name'], sales=sold, listed=x.get('createdAt'))
+                                   url=f"{HOST}/products/{x['slug']}", title=x['name'], sales=sold, listed=x.get('createdAt'), section=place(x))
     return list(rows.values())
+
+
+def search(site, section, query):
+    """Lots of one section. A page shows 48 lots at most, so a long list is asked again for gifts only."""
+    lots, complete = site.lots(section, query)
+    for word in () if complete else ('gift', 'подарок', 'подарком'):       # the search does not join the forms of a word
+        lots = lots + site.lots(section, f'{query} {word}')[0]
+    return lots
 
 
 def check(site, app, name, section=''):
     """Gifts of one game from the common Steam section and from its own one."""
     query = re.sub('[™®©]', '', name).strip()
-    lots, complete = site.lots(COMMON, query)
-    if not complete:
-        lots = lots + site.lots(COMMON, query + ' gift')[0]
-    if section:
-        lots = lots + site.lots(section, query + ' gift')[0]
-        more, complete = site.lots(section, query + ' подар')       # the start of a word finds all its forms
-        lots = lots + more + ([] if complete else site.lots(section, query + ' подарком')[0])
-    return offers(app, name, lots)
+    return offers(app, name, search(site, COMMON, query) + (search(site, section, query) if section else []))

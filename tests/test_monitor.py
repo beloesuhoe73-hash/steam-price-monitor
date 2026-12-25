@@ -40,6 +40,27 @@ def rows(db):
     return {(r['app'], r['site'], r['region']): r for r in calc.collect(db, data().names, {'1'}, {'1': 5})['rows']}
 
 
+def test_playerok_link_opens_the_section_of_the_lot(db):
+    """An older lot has no section yet, then the own section of the game is used."""
+    cost(db, RU=5, KZ=5, BY=5)
+    store.put(db, 'Playerok:sections', {'1': ['example/keys', NOW]})
+    sell(db, 'Playerok', [900], section='steam/games')
+    sell(db, 'Playerok', [900], region='KZ')
+    sell(db, 'GGsel', [900], region='BY')
+    found = rows(db)
+    assert [found['1', site, r]['section'] for site, r in (('Playerok', 'RU'), ('Playerok', 'KZ'), ('GGsel', 'BY'))] == [
+        'steam/games', 'example/keys', None]
+
+
+def test_old_base_gets_the_section_column(tmp_path):
+    base = store.connect(tmp_path / 'old.sqlite')
+    base.execute('ALTER TABLE offers DROP COLUMN section')
+    base.close()
+    base = store.connect(tmp_path / 'old.sqlite')
+    sell(base, 'Playerok', [900], section='steam/games')
+    assert base.execute('SELECT section FROM offers').fetchall() == [('steam/games',)]
+
+
 def test_lonely_high_price_is_not_an_opportunity(db):
     """One site sells the same gift many times cheaper."""
     cost(db, RU=2)

@@ -6,7 +6,7 @@ import time
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS offers(
     site TEXT, lot TEXT, app TEXT, region TEXT, price INTEGER, seller TEXT, url TEXT, title TEXT,
-    sales INTEGER, listed TEXT, trust INTEGER, seen REAL, PRIMARY KEY(site, lot, app, region)) WITHOUT ROWID;
+    sales INTEGER, listed TEXT, trust INTEGER, seen REAL, section TEXT, PRIMARY KEY(site, lot, app, region)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS offers_app ON offers(app, region);
 CREATE TABLE IF NOT EXISTS history(
     day TEXT, site TEXT, app TEXT, region TEXT, price INTEGER, sellers INTEGER,
@@ -33,6 +33,8 @@ LOG_REGIONS = ('RU', 'KZ', 'UA', 'BY', 'CIS', 'TR', 'WW')
 def connect(path):
     db = sqlite3.connect(path, timeout=60)
     db.executescript(SCHEMA)
+    if 'section' not in {c[1] for c in db.execute('PRAGMA table_info(offers)')}:     # a base made before the column
+        db.execute('ALTER TABLE offers ADD COLUMN section TEXT')
     return db
 
 
@@ -51,9 +53,9 @@ def replace_offers(db, site, where, args, rows, now=None):
     now = now or time.time()
     with db:
         db.execute(f'DELETE FROM offers WHERE site=? AND {where}', (site, *args))
-        db.executemany('REPLACE INTO offers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
+        db.executemany('REPLACE INTO offers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
             (site, r['lot'], r['app'], r['region'], r['price'], r['seller'], r['url'], r['title'][:160],
-             r.get('sales'), r.get('listed'), r.get('trust'), now) for r in rows])
+             r.get('sales'), r.get('listed'), r.get('trust'), now, r.get('section')) for r in rows])
 
 
 def finish_target(db, site, key, app, state, ok, now=None):

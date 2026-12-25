@@ -106,9 +106,9 @@ const pct=x=>x==null?'—':x.toLocaleString('ru-RU',{maximumFractionDigits:1})+'
 const when=t=>t?new Date(t*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'нет данных';
 const ago=t=>{const h=(Date.now()/1000-t)/3600;return h<1?'меньше часа назад':h<48?Math.round(h)+' ч. назад':Math.round(h/24)+' дн. назад'};
 const link=(url,text)=>/^https:\/\//.test(url||'')?el('a',{href:url,target:'_blank',rel:'noopener noreferrer'},text):text;
-/* Where a buyer sees all lots of the game. FunPay has no search address: the browser jumps to the name in the common section. */
+/* Where a buyer sees all lots of the game. Playerok keeps them in two places, the link opens the one with this price. FunPay has no search address: the browser jumps to the name in the common section. */
 const results=(site,name,section)=>{const q=encodeURIComponent(name.replace(/[™®©]/g,'').replace(/\s+/g,' ').trim()).replace(/-/g,'%2D');
-  return {GGsel:'https://ggsel.net/search/'+q,Playerok:'https://playerok.com/steam/games?searchQuery='+q,FunPay:`https://funpay.com/lots/${section||211}/`+(section&&section!=='211'?'':'#:~:text='+q)}[site]};
+  return {GGsel:'https://ggsel.net/search/'+q,Playerok:`https://playerok.com/${section||'steam/games'}?searchQuery=`+q,FunPay:`https://funpay.com/lots/${section||211}/`+(section&&section!=='211'?'':'#:~:text='+q)}[site]};
 const title=(site,name,section)=>{const a=link(results(site,name,section),name);if(a.nodeType){a.className='go';a.title='Все предложения на '+site+(site==='FunPay'?'. Если игра не нашлась сама, впишите название в «Поиск по описанию»':'')}return a};
 const save=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}},load=k=>{try{return localStorage.getItem(k)}catch{return null}};
 
@@ -336,10 +336,10 @@ function mine(){
   return box;
 }
 function moves(){
-  const box=el('div'),id=Object.fromEntries(Object.entries(D.games).map(([a,g])=>[g.name,a])),part=Object.fromEntries(D.rows.filter(r=>r.section).map(r=>[D.games[r.app].name,r.section]));const usd=x=>'$'+x.toFixed(2);
+  const box=el('div'),id=Object.fromEntries(Object.entries(D.games).map(([a,g])=>[g.name,a])),part=Object.fromEntries(D.rows.filter(r=>r.section).map(r=>[r.site+D.games[r.app].name,r.section]));const usd=x=>'$'+x.toFixed(2);
   box.append(el('h2',{},'Закупка у поставщиков, за двое суток'),D.cost_changes.length?table([['Игра'],['Было'],['Стало'],['Изменение']],D.cost_changes.map(([from,name,region,a,b,ts])=>el('tr',{},named(id[name],name,`${from} · ${REG[region]} · ${when(ts)}`),td(usd(a)),td(usd(b)),td(el('b',{},(b>a?'▲ +':'▼ −')+usd(Math.abs(b-a))),pct((b/a-1)*100))))):empty('Закупка не менялась.'),el('h2',{style:'margin-top:24px'},'Конкуренты на площадках'));
   box.append(el('p',{class:'soft'},'Как изменилась самая низкая цена конкурента по сравнению с предыдущим днём.'));
-  box.append(D.changes.length?table([['Игра'],['Было'],['Стало'],['Изменение']],D.changes.filter(c=>c[4]!==c[3]).map(([site,name,region,a,b])=>el('tr',{},named(id[name],name,site+' · '+REG[region],title(site,name,part[name])),td(rub(a)),td(rub(b)),td(el('b',{},(b>a?'▲ +':'▼ −')+rub(Math.abs(b-a))),pct((b/a-1)*100))))):empty('Сравнивать пока не с чем: нужны данные хотя бы за два дня.'));
+  box.append(D.changes.length?table([['Игра'],['Было'],['Стало'],['Изменение']],D.changes.filter(c=>c[4]!==c[3]).map(([site,name,region,a,b])=>el('tr',{},named(id[name],name,site+' · '+REG[region],title(site,name,part[site+name])),td(rub(a)),td(rub(b)),td(el('b',{},(b>a?'▲ +':'▼ −')+rub(Math.abs(b-a))),pct((b/a-1)*100))))):empty('Сравнивать пока не с чем: нужны данные хотя бы за два дня.'));
   return box;
 }
 const WHY={'another edition':'другое издание','no plain edition':'нет обычного издания','another game':'другая игра','country not stated':'страна не указана','not a gift':'не гифт','not on sale':'снят с продажи','extra paid option':'сложные доплаты','nothing suitable':'нет подарков'};

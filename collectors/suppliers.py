@@ -27,7 +27,9 @@ def skyziro(key, since=None, regions=None):
             query['updated_since'] = since
         if regions:
             query['regions'] = ','.join(regions)
-        reply = fetch_json(SKYZIRO + '?' + urlencode(query), timeout=60, headers={'Authorization': 'Bearer ' + key})
+        # A permanent key works only from the address named in the cabinet: the proxy's one.
+        reply = fetch_json(SKYZIRO + '?' + urlencode(query), timeout=60, headers={'Authorization': 'Bearer ' + key},
+                           proxy=os.environ.get('GENGINE_PROXY'))
         data = reply.get('data')
         if reply.get('status') != 'SUCCESS' or not isinstance(data, dict):
             raise Failed('unexpected reply')
